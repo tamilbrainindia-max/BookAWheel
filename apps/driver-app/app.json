@@ -1,0 +1,35 @@
+{
+  "expo": {
+    "name": "BookAWheel Driver",
+    "slug": "bookawheel-driver",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "dark",
+    "android": {
+      "package": "com.bookawheel.driver",
+      "permissions": [
+        "ACCESS_COARSE_LOCATION",
+        "ACCESS_FINE_LOCATION",
+        "ACCESS_BACKGROUND_LOCATION",
+        "FOREGROUND_SERVICE",
+        "FOREGROUND_SERVICE_LOCATION"
+      ]
+    },
+    "ios": {
+      "bundleIdentifier": "com.bookawheel.driver",
+      "infoPlist": {
+        "NSLocationWhenInUseUsageDescription": "BookAWheel Driver needs your location to receive nearby vehicle bookings.",
+        "NSLocationAlwaysAndWhenInUseUsageDescription": "BookAWheel Driver tracks your vehicle in the background while you are online or on a trip."
+      }
+    },
+    "plugins": [
+      [
+        "expo-location",
+        {
+          "isAndroidBackgroundLocationEnabled": true,
+          "isAndroidForegroundServiceEnabled": true
+        }
+      ]
+    ]
+  }
+}

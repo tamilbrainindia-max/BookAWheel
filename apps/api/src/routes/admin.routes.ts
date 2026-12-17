@@ -1,0 +1,454 @@
+import { Router } from 'express';
+import { z } from 'zod';
+import { pool } from '../config/db';
+import { authenticate, requireRole } from '../middleware/auth';
+import { processPrebookingReminders } from '../services/reminder.service';
+import { sendPushNotification } from '../services/push.service';
+import { getIO } from '../sockets';
+
+const router = Router();
+router.use(authenticate, requireRole('ADMIN'));
+
+// Dashboard KPIs
+router.get('/stats', async (_req, res, next) => {
+  try {
+    const [users, drivers, bookings, revenue] = await Promise.all([
+      pool.query(`SELECT COUNT(*)::int AS count FROM users WHERE role = 'CUSTOMER'`),
+      pool.query(
+        `SELECT COUNT(*)::int AS total,
+                COUNT(*) FILTER (WHERE is_online = TRUE)::int AS online,
+                COUNT(*) FILTER (WHERE kyc_status = 'PENDING')::int AS pending_kyc
+         FROM driver_profiles`
+      ),
+      pool.query(
+        `SELECT COUNT(*)::int AS total,
+                COUNT(*) FILTER (WHERE status IN ('SEARCHING','DRIVER_ASSIGNED','DRIVER_ARRIVED','IN_PROGRESS','PAUSED'))::int AS active,
+                COUNT(*) FILTER (WHERE status IN ('COMPLETED','PAID'))::int AS completed
+         FROM bookings`
+      ),
+      pool.query(
+        `SELECT COALESCE(SUM(final_fare), 0)::float AS gross_revenue,
+                COALESCE(SUM(commission_amount), 0)::float AS total_commission
+         FROM bookings WHERE status IN ('COMPLETED', 'PAID')`
+      ),
+    ]);
+
+    res.json({
+      customers: users.rows[0].count,
+      drivers: drivers.rows[0],
+      bookings: bookings.rows[0],
+      revenue: revenue.rows[0],
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Live Fleet Snapshot (for OpenStreetMap / Leaflet admin map)
+router.get('/fleet', async (_req, res, next) => {
+  try {
+    const resFleet = await pool.query(
+      `SELECT u.id AS "driverId", u.name, u.phone,
+              dp.is_online AS "isOnline", dp.kyc_status AS "kycStatus",
+              dp.heading::float AS heading, dp.last_seen_at AS "lastSeenAt",
+              ST_Y(dp.current_location::geometry) AS lat,
+              ST_X(dp.current_location::geometry) AS lng,
+              v.reg_number AS "regNumber", v.model,
+              vc.name AS "categoryName", vc.slug AS "categorySlug", vc.id AS "categoryId"
+       FROM driver_profiles dp
+       JOIN users u ON u.id = dp.user_id
+       LEFT JOIN vehicles v ON v.driver_id = u.id AND v.is_active = TRUE
+       LEFT JOIN vehicle_categories vc ON vc.id = v.category_id
+       WHERE dp.current_location IS NOT NULL`
+    );
+    res.json({ fleet: resFleet.rows });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// List all drivers & vehicles for KYC review
+router.get('/drivers', async (_req, res, next) => {
+  try {
+    const result = await pool.query(
+      `SELECT u.id, u.name, u.phone, u.created_at AS "createdAt",
+              dp.license_no AS "licenseNo", dp.license_doc_url AS "licenseDocUrl",
+              dp.kyc_status AS "kycStatus", dp.kyc_rejection_reason AS "kycRejectionReason",
+              dp.is_online AS "isOnline", dp.total_trips AS "totalTrips",
+              dp.rating_avg::float AS "ratingAvg",
+              dp.wallet_balance::float AS "walletBalance",
+              dp.billing_model AS "billingModel",
+              dp.commission_due::float AS "commissionDue",
+              dp.credit_limit::float AS "creditLimit",
+              dp.subscription_expires_at AS "subscriptionExpiresAt",
+              COALESCE(
+                json_agg(
+                  json_build_object(
+                    'id', v.id,
+                    'regNumber', v.reg_number,
+                    'model', v.model,
+                    'categoryName', vc.name,
+                    'isVerified', v.is_verified
+                  )
+                ) FILTER (WHERE v.id IS NOT NULL),
+                '[]'
+              ) AS vehicles
+       FROM users u
+       JOIN driver_profiles dp ON dp.user_id = u.id
+       LEFT JOIN vehicles v ON v.driver_id = u.id
+       LEFT JOIN vehicle_categories vc ON vc.id = v.category_id
+       WHERE u.role = 'DRIVER'
+       GROUP BY u.id, dp.user_id
+       ORDER BY dp.kyc_status ASC, u.created_at DESC`
+    );
+    res.json({ drivers: result.rows });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Approve or reject driver KYC — Admin selects Billing Model (COMMISSION or SUBSCRIPTION) on approval
+router.patch('/drivers/:driverId/kyc', async (req, res, next) => {
+  try {
+    const body = z
+      .object({
+        status: z.enum(['APPROVED', 'REJECTED']),
+        reason: z.string().optional(),
+        billingModel: z.enum(['COMMISSION', 'SUBSCRIPTION']).optional(),
+        creditLimit: z.number().min(100).max(50000).optional(),
+        subscriptionDays: z.number().min(1).max(365).optional(),
+        subscriptionFee: z.number().min(0).optional(),
+      })
+      .parse(req.body);
+
+    const driverId = req.params.driverId;
+
+    if (body.status === 'APPROVED') {
+      const model = body.billingModel ?? 'COMMISSION';
+      const limit = body.creditLimit ?? 500;
+      const days = body.subscriptionDays ?? 7;
+
+      if (model === 'SUBSCRIPTION') {
+        await pool.query(
+          `UPDATE driver_profiles
+           SET kyc_status = 'APPROVED',
+               kyc_rejection_reason = NULL,
+               billing_model = 'SUBSCRIPTION',
+               subscription_expires_at = NOW() + ($2 || ' days')::interval,
+               updated_at = NOW()
+           WHERE user_id = $1`,
+          [driverId, String(days)]
+        );
+        if ((body.subscriptionFee ?? 0) > 0) {
+          await pool.query(
+            `INSERT INTO transactions (user_id, type, amount, note)
+             VALUES ($1, 'SUBSCRIPTION_FEE', $2, $3)`,
+            [driverId, body.subscriptionFee, `Initial ${days}-day pass on KYC approval`]
+          );
+        }
+      } else {
+        await pool.query(
+          `UPDATE driver_profiles
+           SET kyc_status = 'APPROVED',
+               kyc_rejection_reason = NULL,
+               billing_model = 'COMMISSION',
+               credit_limit = $2,
+               updated_at = NOW()
+           WHERE user_id = $1`,
+          [driverId, limit]
+        );
+      }
+
+      await pool.query(`UPDATE vehicles SET is_verified = TRUE WHERE driver_id = $1`, [driverId]);
+    } else {
+      await pool.query(
+        `UPDATE driver_profiles SET kyc_status = 'REJECTED', kyc_rejection_reason = $2, updated_at = NOW() WHERE user_id = $1`,
+        [driverId, body.reason ?? 'Documents rejected']
+      );
+    }
+
+    res.json({ ok: true, status: body.status });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Admin records commission collected from a COMMISSION-model driver (UPI UTR / Cash)
+router.post('/drivers/:driverId/collect-commission', async (req, res, next) => {
+  try {
+    const body = z
+      .object({
+        amount: z.number().positive(),
+        paymentRef: z.string().min(2).max(120).default('CASH'),
+      })
+      .parse(req.body);
+
+    const driverId = req.params.driverId;
+    await pool.query(
+      `UPDATE driver_profiles
+       SET commission_due = GREATEST(0, commission_due - $2), updated_at = NOW()
+       WHERE user_id = $1`,
+      [driverId, body.amount]
+    );
+    await pool.query(
+      `INSERT INTO transactions (user_id, type, amount, note)
+       VALUES ($1, 'COMMISSION_SETTLEMENT', $2, $3)`,
+      [driverId, body.amount, `Commission collected (${body.paymentRef})`]
+    );
+
+    res.json({ ok: true, collected: body.amount });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Admin activates or renews a SUBSCRIPTION pass (0% commission) for a driver
+router.post('/drivers/:driverId/activate-subscription', async (req, res, next) => {
+  try {
+    const body = z
+      .object({
+        days: z.number().min(1).max(365),
+        amount: z.number().min(0),
+        paymentRef: z.string().min(2).max(120).default('UPI/CASH'),
+      })
+      .parse(req.body);
+
+    const driverId = req.params.driverId;
+    await pool.query(
+      `UPDATE driver_profiles
+       SET billing_model = 'SUBSCRIPTION',
+           subscription_expires_at = GREATEST(COALESCE(subscription_expires_at, NOW()), NOW()) + ($2 || ' days')::interval,
+           updated_at = NOW()
+       WHERE user_id = $1`,
+      [driverId, String(body.days)]
+    );
+    await pool.query(
+      `INSERT INTO transactions (user_id, type, amount, note)
+       VALUES ($1, 'SUBSCRIPTION_FEE', $2, $3)`,
+      [driverId, body.amount, `${body.days}-day pass (${body.paymentRef})`]
+    );
+
+    res.json({ ok: true, daysAdded: body.days });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Admin collections ledger & summary
+router.get('/collections', async (_req, res, next) => {
+  try {
+    const [dues, collected, ledger] = await Promise.all([
+      pool.query(
+        `SELECT COALESCE(SUM(commission_due), 0)::float AS "totalPendingDue" FROM driver_profiles`
+      ),
+      pool.query(
+        `SELECT COALESCE(SUM(amount) FILTER (WHERE type = 'COMMISSION_SETTLEMENT'), 0)::float AS "commissionCollected",
+                COALESCE(SUM(amount) FILTER (WHERE type = 'SUBSCRIPTION_FEE'), 0)::float AS "subscriptionCollected"
+         FROM transactions`
+      ),
+      pool.query(
+        `SELECT t.id, t.type, t.amount::float, t.note, t.created_at AS "createdAt",
+                u.name AS "driverName", u.phone AS "driverPhone"
+         FROM transactions t
+         JOIN users u ON u.id = t.user_id
+         WHERE t.type IN ('COMMISSION_SETTLEMENT', 'SUBSCRIPTION_FEE')
+         ORDER BY t.created_at DESC
+         LIMIT 50`
+      ),
+    ]);
+
+    res.json({
+      totalPendingDue: dues.rows[0].totalPendingDue,
+      commissionCollected: collected.rows[0].commissionCollected,
+      subscriptionCollected: collected.rows[0].subscriptionCollected,
+      ledger: ledger.rows,
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// List all bookings (Instant + Scheduled)
+router.get('/bookings', async (_req, res, next) => {
+  try {
+    const result = await pool.query(
+      `SELECT b.id, b.booking_mode AS "bookingMode", b.status,
+              b.is_scheduled AS "isScheduled", b.scheduled_at AS "scheduledAt",
+              b.pickup_address AS "pickupAddress", b.drop_address AS "dropAddress",
+              b.estimated_fare::float AS "estimatedFare", b.final_fare::float AS "finalFare",
+              b.commission_amount::float AS "commissionAmount",
+              b.work_minutes AS "workMinutes", b.distance_km::float AS "distanceKm",
+              b.start_otp AS "startOtp", b.payment_status AS "paymentStatus",
+              b.created_at AS "createdAt",
+              vc.name AS "categoryName", vc.id AS "categoryId",
+              cu.name AS "customerName", cu.phone AS "customerPhone",
+              du.name AS "driverName", du.phone AS "driverPhone"
+       FROM bookings b
+       JOIN vehicle_categories vc ON vc.id = b.category_id
+       JOIN users cu ON cu.id = b.customer_id
+       LEFT JOIN users du ON du.id = b.driver_id
+       ORDER BY b.created_at DESC
+       LIMIT 100`
+    );
+    res.json({ bookings: result.rows });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Dedicated Pre-Bookings list for Admin
+router.get('/prebookings', async (_req, res, next) => {
+  try {
+    const result = await pool.query(
+      `SELECT b.id, b.booking_mode AS "bookingMode", b.status,
+              b.is_scheduled AS "isScheduled", b.scheduled_at AS "scheduledAt",
+              b.pickup_address AS "pickupAddress", b.drop_address AS "dropAddress",
+              b.estimated_hours::float AS "estimatedHours", b.work_notes AS "workNotes",
+              b.estimated_fare::float AS "estimatedFare", b.final_fare::float AS "finalFare",
+              b.start_otp AS "startOtp", b.created_at AS "createdAt",
+              vc.name AS "categoryName", vc.id AS "categoryId",
+              cu.name AS "customerName", cu.phone AS "customerPhone",
+              du.id AS "driverId", du.name AS "driverName", du.phone AS "driverPhone"
+       FROM bookings b
+       JOIN vehicle_categories vc ON vc.id = b.category_id
+       JOIN users cu ON cu.id = b.customer_id
+       LEFT JOIN users du ON du.id = b.driver_id
+       WHERE b.is_scheduled = TRUE
+       ORDER BY b.scheduled_at ASC
+       LIMIT 100`
+    );
+    res.json({ prebookings: result.rows });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Admin manually assigns an approved driver to a Pre-Booking
+router.post('/prebookings/:id/assign', async (req, res, next) => {
+  try {
+    const { driverId } = z.object({ driverId: z.string().uuid() }).parse(req.body);
+    const bookingRes = await pool.query(
+      `SELECT id, category_id, status FROM bookings WHERE id = $1 AND is_scheduled = TRUE`,
+      [req.params.id]
+    );
+    const booking = bookingRes.rows[0];
+    if (!booking) {
+      res.status(404).json({ error: 'Pre-booking not found' });
+      return;
+    }
+
+    const vehRes = await pool.query(
+      `SELECT id FROM vehicles WHERE driver_id = $1 AND category_id = $2 AND is_active = TRUE LIMIT 1`,
+      [driverId, booking.category_id]
+    );
+    const vehicleId = vehRes.rows[0]?.id ?? null;
+
+    await pool.query(
+      `UPDATE bookings
+       SET driver_id = $1, vehicle_id = COALESCE($2, vehicle_id), status = 'DRIVER_ASSIGNED', updated_at = NOW()
+       WHERE id = $3`,
+      [driverId, vehicleId, booking.id]
+    );
+
+    // Immediately notify the assigned driver (Socket.IO + free FCM push) even if booked days ahead
+    const infoRes = await pool.query(
+      `SELECT b.id, b.scheduled_at, b.pickup_address, vc.name AS category_name,
+              du.fcm_token, cu.name AS customer_name, cu.phone AS customer_phone
+       FROM bookings b
+       JOIN vehicle_categories vc ON vc.id = b.category_id
+       JOIN users du ON du.id = b.driver_id
+       JOIN users cu ON cu.id = b.customer_id
+       WHERE b.id = $1`,
+      [booking.id]
+    );
+    const info = infoRes.rows[0];
+    if (info) {
+      const when = info.scheduled_at ? new Date(info.scheduled_at).toLocaleString() : 'Scheduled';
+      const title = `New Pre-Booking Assigned (${info.category_name})`;
+      const body = `Scheduled for ${when} at ${info.pickup_address} (${info.customer_name})`;
+
+      void sendPushNotification({
+        fcmToken: info.fcm_token,
+        title,
+        body,
+        data: { type: 'PREBOOKING_ASSIGNED', bookingId: info.id },
+      });
+
+      try {
+        getIO().to(`user:${driverId}`).emit('booking:prebooking_assigned', {
+          bookingId: info.id,
+          title,
+          body,
+          scheduledAt: info.scheduled_at,
+        });
+      } catch {
+        // Ignore if Socket.IO not initialized
+      }
+    }
+
+    res.json({ ok: true, assignedDriverId: driverId });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Manually trigger 30-min pre-booking reminders (also runs automatically every 60s)
+router.post('/prebookings/run-reminders', async (_req, res, next) => {
+  try {
+    const result = await processPrebookingReminders();
+    res.json(result);
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Update category pricing
+const updateCategorySchema = z.object({
+  baseFare: z.number().min(0).optional(),
+  perKmRate: z.number().min(0).optional(),
+  perMinRate: z.number().min(0).optional(),
+  perHourRate: z.number().min(0).optional(),
+  minHours: z.number().min(0.5).optional(),
+  mobilizationFee: z.number().min(0).optional(),
+  commissionPct: z.number().min(0).max(50).optional(),
+  isActive: z.boolean().optional(),
+});
+
+router.patch('/categories/:id', async (req, res, next) => {
+  try {
+    const body = updateCategorySchema.parse(req.body);
+    const result = await pool.query(
+      `UPDATE vehicle_categories
+       SET base_fare = COALESCE($2, base_fare),
+           per_km_rate = COALESCE($3, per_km_rate),
+           per_min_rate = COALESCE($4, per_min_rate),
+           per_hour_rate = COALESCE($5, per_hour_rate),
+           min_hours = COALESCE($6, min_hours),
+           mobilization_fee = COALESCE($7, mobilization_fee),
+           commission_pct = COALESCE($8, commission_pct),
+           is_active = COALESCE($9, is_active)
+       WHERE id = $1
+       RETURNING *`,
+      [
+        req.params.id,
+        body.baseFare ?? null,
+        body.perKmRate ?? null,
+        body.perMinRate ?? null,
+        body.perHourRate ?? null,
+        body.minHours ?? null,
+        body.mobilizationFee ?? null,
+        body.commissionPct ?? null,
+        body.isActive ?? null,
+      ]
+    );
+    if (!result.rows[0]) {
+      res.status(404).json({ error: 'Category not found' });
+      return;
+    }
+    res.json({ category: result.rows[0] });
+  } catch (err) {
+    next(err);
+  }
+});
+
+export default router;

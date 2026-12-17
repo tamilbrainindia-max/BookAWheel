@@ -1,0 +1,858 @@
+import { FormEvent, useEffect, useState } from 'react';
+import { io } from 'socket.io-client';
+import {
+  Activity,
+  Calendar,
+  Car,
+  CheckCircle2,
+  IndianRupee,
+  LogOut,
+  MapPin,
+  ShieldCheck,
+  Sliders,
+  Users,
+  XCircle,
+} from 'lucide-react';
+import { apiFetch, getToken, setToken, SOCKET_URL } from './lib/api';
+import { FleetMap, FleetVehicle } from './components/FleetMap';
+import { DriverWebApp } from './components/DriverWebApp';
+import { CustomerWebApp } from './components/CustomerWebApp';
+
+type Tab = 'overview' | 'drivers' | 'prebookings' | 'collections' | 'bookings' | 'pricing';
+
+export function App() {
+  const [viewMode, setViewMode] = useState<'admin' | 'driver' | 'customer'>(() => {
+    if (window.location.hash === '#driver') return 'driver';
+    if (window.location.hash === '#customer') return 'customer';
+    return 'admin';
+  });
+  const [token, setAuthToken] = useState<string | null>(getToken());
+  const [phone, setPhone] = useState('9999999999');
+  const [pin, setPin] = useState('1234');
+  const [loginErr, setLoginErr] = useState('');
+  const [tab, setTab] = useState<Tab>('overview');
+
+  const [stats, setStats] = useState<any>(null);
+  const [fleet, setFleet] = useState<FleetVehicle[]>([]);
+  const [drivers, setDrivers] = useState<any[]>([]);
+  const [prebookings, setPrebookings] = useState<any[]>([]);
+  const [assignMap, setAssignMap] = useState<Record<string, string>>({});
+  const [collections, setCollections] = useState<any>(null);
+  const [bookings, setBookings] = useState<any[]>([]);
+  const [categories, setCategories] = useState<any[]>([]);
+  const [approvalChoice, setApprovalChoice] = useState<
+    Record<string, { billingModel: 'COMMISSION' | 'SUBSCRIPTION'; creditLimit: string; days: string }>
+  >({});
+  const [statusMsg, setStatusMsg] = useState('');
+
+  async function loadAll() {
+    try {
+      const [s, f, d, pb, col, b, c] = await Promise.all([
+        apiFetch<any>('/api/v1/admin/stats'),
+        apiFetch<{ fleet: FleetVehicle[] }>('/api/v1/admin/fleet'),
+        apiFetch<{ drivers: any[] }>('/api/v1/admin/drivers'),
+        apiFetch<{ prebookings: any[] }>('/api/v1/admin/prebookings'),
+        apiFetch<any>('/api/v1/admin/collections'),
+        apiFetch<{ bookings: any[] }>('/api/v1/admin/bookings'),
+        apiFetch<{ categories: any[] }>('/api/v1/categories'),
+      ]);
+      setStats(s);
+      setFleet(f.fleet);
+      setDrivers(d.drivers);
+      setPrebookings(pb.prebookings);
+      setCollections(col);
+      setBookings(b.bookings);
+      setCategories(c.categories);
+    } catch (err) {
+      setStatusMsg((err as Error).message);
+    }
+  }
+
+  useEffect(() => {
+    if (!token) return;
+    void loadAll();
+
+    const socket = io(SOCKET_URL, { auth: { token } });
+    socket.on('connect', () => {
+      socket.emit('admin:join_fleet');
+    });
+    socket.on('admin:fleet_location', (loc: any) => {
+      setFleet((prev) => {
+        const idx = prev.findIndex((v) => v.driverId === loc.driverId);
+        if (idx === -1) {
+          void loadAll();
+          return prev;
+        }
+        const copy = [...prev];
+        copy[idx] = { ...copy[idx], lat: loc.lat, lng: loc.lng, isOnline: true };
+        return copy;
+      });
+    });
+
+    return () => {
+      socket.disconnect();
+    };
+  }, [token]);
+
+  async function handleLogin(e: FormEvent) {
+    e.preventDefault();
+    setLoginErr('');
+    try {
+      const res = await apiFetch<{ token: string; user: { role: string } }>('/api/v1/auth/login', {
+        method: 'POST',
+        body: JSON.stringify({ phone, pin }),
+      });
+      if (res.user.role !== 'ADMIN') {
+        setLoginErr('Admin account required');
+        return;
+      }
+      setToken(res.token);
+      setAuthToken(res.token);
+    } catch (err) {
+      setLoginErr((err as Error).message);
+    }
+  }
+
+  function getChoice(d: any) {
+    return (
+      approvalChoice[d.id] || {
+        billingModel: (d.billingModel as 'COMMISSION' | 'SUBSCRIPTION') || 'COMMISSION',
+        creditLimit: String(d.creditLimit ?? 500),
+        days: '7',
+      }
+    );
+  }
+
+  async function updateKyc(driver: any, status: 'APPROVED' | 'REJECTED') {
+    const choice = getChoice(driver);
+    await apiFetch(`/api/v1/admin/drivers/${driver.id}/kyc`, {
+      method: 'PATCH',
+      body: JSON.stringify({
+        status,
+        reason: status === 'REJECTED' ? 'Invalid documents' : undefined,
+        ...(status === 'APPROVED'
+          ? {
+              billingModel: choice.billingModel,
+              creditLimit: Number(choice.creditLimit) || 500,
+              subscriptionDays: Number(choice.days) || 7,
+            }
+          : {}),
+      }),
+    });
+    setStatusMsg(
+      status === 'APPROVED'
+        ? `Approved ${driver.name} on ${choice.billingModel} plan`
+        : `Rejected ${driver.name}`
+    );
+    void loadAll();
+  }
+
+  async function collectCommission(driver: any) {
+    const amtStr = window.prompt(
+      `Enter commission amount collected from ${driver.name} (Due: ₹${driver.commissionDue}):`,
+      String(driver.commissionDue || 0)
+    );
+    if (!amtStr || Number(amtStr) <= 0) return;
+    const ref = window.prompt('Enter UPI UTR / Cash receipt note:', 'UPI-CASH') || 'CASH';
+    await apiFetch(`/api/v1/admin/drivers/${driver.id}/collect-commission`, {
+      method: 'POST',
+      body: JSON.stringify({ amount: Number(amtStr), paymentRef: ref }),
+    });
+    setStatusMsg(`Collected ₹${amtStr} commission from ${driver.name}`);
+    void loadAll();
+  }
+
+  async function assignDriverToPrebooking(prebookingId: string) {
+    const driverId = assignMap[prebookingId];
+    if (!driverId) return;
+    await apiFetch(`/api/v1/admin/prebookings/${prebookingId}/assign`, {
+      method: 'POST',
+      body: JSON.stringify({ driverId }),
+    });
+    setStatusMsg('Driver assigned to pre-booking!');
+    void loadAll();
+  }
+
+  async function renewSubscription(driver: any, days: number, defaultFee: number) {
+    const feeStr = window.prompt(
+      `Activate ${days}-day Zero-Commission Pass for ${driver.name}. Amount collected (₹):`,
+      String(defaultFee)
+    );
+    if (feeStr === null) return;
+    const ref = window.prompt('Enter UPI UTR / Cash receipt note:', 'UPI') || 'UPI';
+    await apiFetch(`/api/v1/admin/drivers/${driver.id}/activate-subscription`, {
+      method: 'POST',
+      body: JSON.stringify({ days, amount: Number(feeStr) || 0, paymentRef: ref }),
+    });
+    setStatusMsg(`Activated ${days}-day pass for ${driver.name}`);
+    void loadAll();
+  }
+
+  async function updatePricing(cat: any) {
+    await apiFetch(`/api/v1/admin/categories/${cat.id}`, {
+      method: 'PATCH',
+      body: JSON.stringify({
+        baseFare: Number(cat.baseFare),
+        perKmRate: Number(cat.perKmRate),
+        perHourRate: Number(cat.perHourRate),
+        mobilizationFee: Number(cat.mobilizationFee),
+        commissionPct: Number(cat.commissionPct),
+      }),
+    });
+    setStatusMsg(`Saved pricing for ${cat.name}`);
+    void loadAll();
+  }
+
+  if (viewMode === 'driver') {
+    return (
+      <DriverWebApp
+        onBackToAdmin={() => {
+          window.location.hash = '';
+          setViewMode('admin');
+        }}
+      />
+    );
+  }
+
+  if (viewMode === 'customer') {
+    return (
+      <CustomerWebApp
+        onBackToAdmin={() => {
+          window.location.hash = '';
+          setViewMode('admin');
+        }}
+      />
+    );
+  }
+
+  if (!token) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-slate-950 p-4">
+        <form
+          onSubmit={handleLogin}
+          className="w-full max-w-sm rounded-2xl border border-slate-800 bg-slate-900 p-8 shadow-2xl"
+        >
+          <div className="mb-6 flex items-center gap-3">
+            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-amber-500 font-bold text-slate-950">
+              BW
+            </div>
+            <div>
+              <h1 className="text-lg font-bold text-white">BookAWheel Admin</h1>
+              <p className="text-xs text-slate-400">Multi-Vehicle Operations Panel</p>
+            </div>
+          </div>
+
+          <label className="mb-1 block text-xs text-slate-400">Admin Phone</label>
+          <input
+            value={phone}
+            onChange={(e) => setPhone(e.target.value)}
+            className="mb-4 w-full rounded-lg border border-slate-700 bg-slate-800 px-3 py-2 text-sm text-white outline-none focus:border-amber-500"
+          />
+
+          <label className="mb-1 block text-xs text-slate-400">PIN</label>
+          <input
+            type="password"
+            value={pin}
+            onChange={(e) => setPin(e.target.value)}
+            className="mb-4 w-full rounded-lg border border-slate-700 bg-slate-800 px-3 py-2 text-sm text-white outline-none focus:border-amber-500"
+          />
+
+          {loginErr && <p className="mb-3 text-xs text-rose-400">{loginErr}</p>}
+
+          <button
+            type="submit"
+            className="w-full rounded-lg bg-amber-500 py-2.5 text-sm font-semibold text-slate-950 hover:bg-amber-400"
+          >
+            Sign In
+          </button>
+          <p className="mt-4 text-center text-xs text-slate-500">Demo Admin: 9999999999 / 1234</p>
+        </form>
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex min-h-screen bg-slate-950 text-slate-100">
+      {/* Sidebar */}
+      <aside className="flex w-60 flex-col border-r border-slate-800 bg-slate-900 p-4">
+        <div className="mb-8 flex items-center gap-2.5 px-2">
+          <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-amber-500 font-bold text-slate-950">
+            BW
+          </div>
+          <div>
+            <div className="font-bold text-white">BookAWheel</div>
+            <div className="text-[11px] text-slate-400">Zero-Cost Fleet Ops</div>
+          </div>
+        </div>
+
+        <nav className="flex-1 space-y-1">
+          {[
+            { id: 'overview', label: 'Live Fleet Map', icon: MapPin },
+            { id: 'prebookings', label: 'Pre-Bookings', icon: Calendar },
+            { id: 'drivers', label: 'Drivers & KYC', icon: ShieldCheck },
+            { id: 'collections', label: 'Collections', icon: IndianRupee },
+            { id: 'bookings', label: 'All Bookings', icon: Activity },
+            { id: 'pricing', label: 'Vehicle Pricing', icon: Sliders },
+          ].map((item) => {
+            const Icon = item.icon;
+            return (
+              <button
+                key={item.id}
+                onClick={() => setTab(item.id as Tab)}
+                className={`flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium transition ${
+                  tab === item.id
+                    ? 'bg-amber-500/15 text-amber-400'
+                    : 'text-slate-400 hover:bg-slate-800 hover:text-white'
+                }`}
+              >
+                <Icon className="h-4 w-4" />
+                {item.label}
+              </button>
+            );
+          })}
+        </nav>
+
+        <button
+          onClick={() => {
+            window.location.hash = '#driver';
+            setViewMode('driver');
+          }}
+          className="mb-2 flex items-center gap-2 rounded-lg bg-amber-500/15 px-3 py-2 text-xs font-semibold text-amber-400 hover:bg-amber-500/25"
+        >
+          <Car className="h-4 w-4" /> Driver Live GPS App
+        </button>
+
+        <button
+          onClick={() => {
+            window.location.hash = '#customer';
+            setViewMode('customer');
+          }}
+          className="mb-2 flex items-center gap-2 rounded-lg bg-sky-500/15 px-3 py-2 text-xs font-semibold text-sky-400 hover:bg-sky-500/25"
+        >
+          <Users className="h-4 w-4" /> Customer Booking App
+        </button>
+
+        <button
+          onClick={() => {
+            setToken(null);
+            setAuthToken(null);
+          }}
+          className="flex items-center gap-2 rounded-lg px-3 py-2 text-sm text-slate-400 hover:bg-slate-800 hover:text-rose-400"
+        >
+          <LogOut className="h-4 w-4" /> Logout
+        </button>
+      </aside>
+
+      {/* Main Content */}
+      <main className="flex-1 p-6">
+        <div className="mb-6 flex items-center justify-between">
+          <h2 className="text-xl font-bold capitalize text-white">{tab}</h2>
+          <div className="flex items-center gap-3">
+            {statusMsg && (
+              <span className="rounded-lg bg-emerald-500/15 px-3 py-1 text-xs text-emerald-400">
+                {statusMsg}
+              </span>
+            )}
+            <button
+              onClick={() => void loadAll()}
+              className="rounded-lg border border-slate-700 px-3 py-1.5 text-xs text-slate-300 hover:bg-slate-800"
+            >
+              Refresh
+            </button>
+          </div>
+        </div>
+
+        {tab === 'overview' && (
+          <div className="space-y-6">
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+              <div className="rounded-xl border border-slate-800 bg-slate-900 p-4">
+                <div className="flex items-center justify-between text-xs text-slate-400">
+                  Customers <Users className="h-4 w-4 text-sky-400" />
+                </div>
+                <div className="mt-2 text-2xl font-bold">{stats?.customers ?? 0}</div>
+              </div>
+              <div className="rounded-xl border border-slate-800 bg-slate-900 p-4">
+                <div className="flex items-center justify-between text-xs text-slate-400">
+                  Online Drivers <Car className="h-4 w-4 text-emerald-400" />
+                </div>
+                <div className="mt-2 text-2xl font-bold">
+                  {stats?.drivers?.online ?? 0} / {stats?.drivers?.total ?? 0}
+                </div>
+              </div>
+              <div className="rounded-xl border border-slate-800 bg-slate-900 p-4">
+                <div className="flex items-center justify-between text-xs text-slate-400">
+                  Active Bookings <Activity className="h-4 w-4 text-amber-400" />
+                </div>
+                <div className="mt-2 text-2xl font-bold">{stats?.bookings?.active ?? 0}</div>
+              </div>
+              <div className="rounded-xl border border-slate-800 bg-slate-900 p-4">
+                <div className="flex items-center justify-between text-xs text-slate-400">
+                  Gross Revenue <IndianRupee className="h-4 w-4 text-emerald-400" />
+                </div>
+                <div className="mt-2 text-2xl font-bold">
+                  ₹{stats?.revenue?.gross_revenue ?? 0}
+                </div>
+              </div>
+            </div>
+
+            <div>
+              <h3 className="mb-3 text-sm font-semibold text-slate-300">
+                Real-Time Fleet Map (OpenStreetMap + Socket.IO)
+              </h3>
+              <FleetMap fleet={fleet} />
+            </div>
+          </div>
+        )}
+
+        {tab === 'prebookings' && (
+          <div className="overflow-x-auto rounded-xl border border-slate-800 bg-slate-900">
+            <table className="w-full text-left text-sm">
+              <thead className="border-b border-slate-800 text-xs uppercase text-slate-400">
+                <tr>
+                  <th className="p-3">Scheduled Date / Time</th>
+                  <th className="p-3">Vehicle & Mode</th>
+                  <th className="p-3">Customer & Route</th>
+                  <th className="p-3">Start OTP / Fare</th>
+                  <th className="p-3">Status & Driver Assignment</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-800">
+                {prebookings.map((pb) => (
+                  <tr key={pb.id}>
+                    <td className="p-3 text-xs font-bold text-sky-300">
+                      <div>{pb.scheduledAt ? new Date(pb.scheduledAt).toLocaleString() : '—'}</div>
+                      {pb.status === 'SCHEDULED' && pb.scheduledAt && (
+                        <div className="mt-1">
+                          {new Date(pb.scheduledAt).getTime() > Date.now() + 5 * 60 * 60 * 1000 ? (
+                            <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-amber-300">
+                              Admin-Only (&gt;5h left)
+                            </span>
+                          ) : (
+                            <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-300">
+                              Open to Drivers (≤5h)
+                            </span>
+                          )}
+                        </div>
+                      )}
+                    </td>
+                    <td className="p-3">
+                      <div className="font-medium text-white">{pb.categoryName}</div>
+                      <div className="text-[11px] text-amber-400">{pb.bookingMode}</div>
+                    </td>
+                    <td className="max-w-xs p-3 text-xs text-slate-300">
+                      <div className="font-semibold text-white">
+                        {pb.customerName} ({pb.customerPhone})
+                      </div>
+                      <div className="truncate">From: {pb.pickupAddress}</div>
+                      {pb.dropAddress && <div className="truncate text-slate-400">To: {pb.dropAddress}</div>}
+                    </td>
+                    <td className="p-3 text-xs">
+                      <div className="font-mono font-bold text-amber-400">OTP: {pb.startOtp}</div>
+                      <div className="text-emerald-400">Est. ₹{pb.estimatedFare}</div>
+                    </td>
+                    <td className="p-3 text-xs">
+                      <div className="mb-1.5">
+                        <span className="rounded bg-slate-800 px-2 py-0.5 font-semibold">
+                          {pb.status}
+                        </span>{' '}
+                        {pb.driverName && (
+                          <span className="text-emerald-400">• {pb.driverName}</span>
+                        )}
+                      </div>
+                      {pb.status === 'SCHEDULED' && (
+                        <div className="flex gap-1.5">
+                          <select
+                            value={assignMap[pb.id] || ''}
+                            onChange={(e) =>
+                              setAssignMap((prev) => ({ ...prev, [pb.id]: e.target.value }))
+                            }
+                            className="rounded border border-slate-700 bg-slate-800 px-2 py-1 text-xs text-white"
+                          >
+                            <option value="">Select Driver...</option>
+                            {drivers
+                              .filter((d) => d.kycStatus === 'APPROVED')
+                              .map((d) => (
+                                <option key={d.id} value={d.id}>
+                                  {d.name} ({d.phone})
+                                </option>
+                              ))}
+                          </select>
+                          <button
+                            onClick={() => void assignDriverToPrebooking(pb.id)}
+                            className="rounded bg-sky-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-sky-500"
+                          >
+                            Assign
+                          </button>
+                        </div>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+                {prebookings.length === 0 && (
+                  <tr>
+                    <td colSpan={5} className="p-8 text-center text-sm text-slate-500">
+                      No pre-bookings scheduled yet. Create one in Customer App → Pre-Book (Schedule)!
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        )}
+
+        {tab === 'drivers' && (
+          <div className="overflow-x-auto rounded-xl border border-slate-800 bg-slate-900">
+            <table className="w-full text-left text-sm">
+              <thead className="border-b border-slate-800 text-xs uppercase text-slate-400">
+                <tr>
+                  <th className="p-3">Driver</th>
+                  <th className="p-3">Vehicles</th>
+                  <th className="p-3">KYC Status</th>
+                  <th className="p-3">Select Billing Model (On Approve)</th>
+                  <th className="p-3">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-800">
+                {drivers.map((d) => {
+                  const ch = getChoice(d);
+                  return (
+                    <tr key={d.id}>
+                      <td className="p-3">
+                        <div className="flex items-center gap-1.5 font-medium text-white">
+                          {d.name}
+                          <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[11px] font-bold text-amber-300">
+                            ★ {Number(d.ratingAvg ?? 5).toFixed(1)}
+                          </span>
+                        </div>
+                        <div className="text-xs text-slate-400">
+                          {d.phone} • {d.licenseNo || 'No license'}
+                        </div>
+                      </td>
+                      <td className="p-3 text-xs text-slate-300">
+                        {d.vehicles.map((v: any) => (
+                          <div key={v.id}>
+                            {v.categoryName} — {v.regNumber}
+                          </div>
+                        ))}
+                      </td>
+                      <td className="p-3">
+                        <span
+                          className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${
+                            d.kycStatus === 'APPROVED'
+                              ? 'bg-emerald-500/15 text-emerald-400'
+                              : d.kycStatus === 'REJECTED'
+                                ? 'bg-rose-500/15 text-rose-400'
+                                : 'bg-amber-500/15 text-amber-400'
+                          }`}
+                        >
+                          {d.kycStatus}
+                        </span>
+                        <div className="mt-1 text-[11px] text-slate-400">
+                          Active: <strong className="text-amber-300">{d.billingModel}</strong>
+                        </div>
+                      </td>
+                      <td className="p-3">
+                        <div className="flex flex-wrap items-center gap-2 text-xs">
+                          <select
+                            value={ch.billingModel}
+                            onChange={(e) =>
+                              setApprovalChoice((prev) => ({
+                                ...prev,
+                                [d.id]: {
+                                  ...ch,
+                                  billingModel: e.target.value as 'COMMISSION' | 'SUBSCRIPTION',
+                                },
+                              }))
+                            }
+                            className="rounded border border-slate-700 bg-slate-800 px-2 py-1 text-xs text-white"
+                          >
+                            <option value="COMMISSION">Commission (% per ride)</option>
+                            <option value="SUBSCRIPTION">Subscription (0% comm)</option>
+                          </select>
+                          {ch.billingModel === 'COMMISSION' ? (
+                            <input
+                              type="number"
+                              value={ch.creditLimit}
+                              onChange={(e) =>
+                                setApprovalChoice((prev) => ({
+                                  ...prev,
+                                  [d.id]: { ...ch, creditLimit: e.target.value },
+                                }))
+                              }
+                              title="Credit Limit ₹"
+                              placeholder="Limit ₹"
+                              className="w-20 rounded border border-slate-700 bg-slate-800 px-2 py-1 text-xs text-white"
+                            />
+                          ) : (
+                            <select
+                              value={ch.days}
+                              onChange={(e) =>
+                                setApprovalChoice((prev) => ({
+                                  ...prev,
+                                  [d.id]: { ...ch, days: e.target.value },
+                                }))
+                              }
+                              className="rounded border border-slate-700 bg-slate-800 px-2 py-1 text-xs text-white"
+                            >
+                              <option value="7">7 Days Pass</option>
+                              <option value="30">30 Days Pass</option>
+                            </select>
+                          )}
+                        </div>
+                      </td>
+                      <td className="flex gap-2 p-3">
+                        <button
+                          onClick={() => void updateKyc(d, 'APPROVED')}
+                          className="flex items-center gap-1 rounded bg-emerald-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-emerald-500"
+                        >
+                          <CheckCircle2 className="h-3.5 w-3.5" /> Approve
+                        </button>
+                        <button
+                          onClick={() => void updateKyc(d, 'REJECTED')}
+                          className="flex items-center gap-1 rounded bg-rose-600/80 px-2.5 py-1 text-xs font-medium text-white hover:bg-rose-500"
+                        >
+                          <XCircle className="h-3.5 w-3.5" /> Reject
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+
+        {tab === 'collections' && (
+          <div className="space-y-6">
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+              <div className="rounded-xl border border-slate-800 bg-slate-900 p-4">
+                <div className="text-xs text-slate-400">Pending Commission Due</div>
+                <div className="mt-1 text-2xl font-bold text-amber-400">
+                  ₹{collections?.totalPendingDue ?? 0}
+                </div>
+              </div>
+              <div className="rounded-xl border border-slate-800 bg-slate-900 p-4">
+                <div className="text-xs text-slate-400">Commission Collected</div>
+                <div className="mt-1 text-2xl font-bold text-emerald-400">
+                  ₹{collections?.commissionCollected ?? 0}
+                </div>
+              </div>
+              <div className="rounded-xl border border-slate-800 bg-slate-900 p-4">
+                <div className="text-xs text-slate-400">Subscription Passes Collected</div>
+                <div className="mt-1 text-2xl font-bold text-sky-400">
+                  ₹{collections?.subscriptionCollected ?? 0}
+                </div>
+              </div>
+            </div>
+
+            <div className="overflow-x-auto rounded-xl border border-slate-800 bg-slate-900">
+              <table className="w-full text-left text-sm">
+                <thead className="border-b border-slate-800 text-xs uppercase text-slate-400">
+                  <tr>
+                    <th className="p-3">Driver</th>
+                    <th className="p-3">Billing Model</th>
+                    <th className="p-3">Due / Pass Status</th>
+                    <th className="p-3">Collect Payment (UPI / Cash)</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-800">
+                  {drivers.map((d) => {
+                    const subExpired =
+                      d.billingModel === 'SUBSCRIPTION' &&
+                      (!d.subscriptionExpiresAt ||
+                        new Date(d.subscriptionExpiresAt).getTime() < Date.now());
+                    return (
+                      <tr key={d.id}>
+                        <td className="p-3">
+                          <div className="font-medium text-white">{d.name}</div>
+                          <div className="text-xs text-slate-400">{d.phone}</div>
+                        </td>
+                        <td className="p-3">
+                          <span
+                            className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${
+                              d.billingModel === 'SUBSCRIPTION'
+                                ? 'bg-sky-500/15 text-sky-400'
+                                : 'bg-amber-500/15 text-amber-400'
+                            }`}
+                          >
+                            {d.billingModel}
+                          </span>
+                        </td>
+                        <td className="p-3 text-xs">
+                          {d.billingModel === 'COMMISSION' ? (
+                            <div>
+                              <span
+                                className={
+                                  d.commissionDue >= d.creditLimit
+                                    ? 'font-bold text-rose-400'
+                                    : 'text-emerald-400'
+                                }
+                              >
+                                Due: ₹{d.commissionDue}
+                              </span>{' '}
+                              <span className="text-slate-400">/ Limit ₹{d.creditLimit}</span>
+                            </div>
+                          ) : (
+                            <div className={subExpired ? 'font-bold text-rose-400' : 'text-emerald-400'}>
+                              {d.subscriptionExpiresAt
+                                ? `${subExpired ? 'EXPIRED' : 'Valid till'} ${new Date(d.subscriptionExpiresAt).toLocaleDateString()}`
+                                : 'No active pass'}
+                            </div>
+                          )}
+                        </td>
+                        <td className="flex flex-wrap gap-2 p-3">
+                          {d.billingModel === 'COMMISSION' ? (
+                            <button
+                              onClick={() => void collectCommission(d)}
+                              className="rounded bg-emerald-600 px-3 py-1 text-xs font-semibold text-white hover:bg-emerald-500"
+                            >
+                              Collect Commission ₹
+                            </button>
+                          ) : (
+                            <>
+                              <button
+                                onClick={() => void renewSubscription(d, 7, 149)}
+                                className="rounded bg-sky-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-sky-500"
+                              >
+                                +7d Pass (₹149)
+                              </button>
+                              <button
+                                onClick={() => void renewSubscription(d, 30, 499)}
+                                className="rounded bg-emerald-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-emerald-500"
+                              >
+                                +30d Pass (₹499)
+                              </button>
+                            </>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+
+            {collections?.ledger?.length > 0 && (
+              <div className="rounded-xl border border-slate-800 bg-slate-900 p-4">
+                <h3 className="mb-3 text-xs font-bold uppercase text-slate-400">
+                  Recent Collections Ledger
+                </h3>
+                <div className="space-y-2 text-xs">
+                  {collections.ledger.map((row: any) => (
+                    <div
+                      key={row.id}
+                      className="flex items-center justify-between border-b border-slate-800 pb-2"
+                    >
+                      <div>
+                        <span className="font-semibold text-white">{row.driverName}</span> —{' '}
+                        <span className="text-slate-400">{row.note}</span>
+                      </div>
+                      <span className="font-bold text-emerald-400">+₹{row.amount}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {tab === 'bookings' && (
+          <div className="overflow-x-auto rounded-xl border border-slate-800 bg-slate-900">
+            <table className="w-full text-left text-sm">
+              <thead className="border-b border-slate-800 text-xs uppercase text-slate-400">
+                <tr>
+                  <th className="p-3">Category / Mode</th>
+                  <th className="p-3">Customer & Driver</th>
+                  <th className="p-3">Route / Site</th>
+                  <th className="p-3">Start OTP</th>
+                  <th className="p-3">Fare</th>
+                  <th className="p-3">Status</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-800">
+                {bookings.map((b) => (
+                  <tr key={b.id}>
+                    <td className="p-3">
+                      <div className="font-medium text-white">{b.categoryName}</div>
+                      <div className="text-[11px] text-amber-400">{b.bookingMode}</div>
+                    </td>
+                    <td className="p-3 text-xs">
+                      <div>C: {b.customerName} ({b.customerPhone})</div>
+                      <div className="text-slate-400">
+                        D: {b.driverName ? `${b.driverName} (${b.driverPhone})` : 'Searching...'}
+                      </div>
+                    </td>
+                    <td className="max-w-xs truncate p-3 text-xs text-slate-300">
+                      <div>From: {b.pickupAddress}</div>
+                      {b.dropAddress && <div className="text-slate-400">To: {b.dropAddress}</div>}
+                    </td>
+                    <td className="p-3 font-mono text-sm font-bold text-amber-400">{b.startOtp}</td>
+                    <td className="p-3 text-xs font-semibold">
+                      ₹{b.finalFare ?? b.estimatedFare}
+                    </td>
+                    <td className="p-3">
+                      <span className="rounded bg-slate-800 px-2 py-1 text-xs">{b.status}</span>
+                    </td>
+                  </tr>
+                ))}
+                {bookings.length === 0 && (
+                  <tr>
+                    <td colSpan={6} className="p-8 text-center text-sm text-slate-500">
+                      No bookings yet. Create one from the Customer App!
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        )}
+
+        {tab === 'pricing' && (
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+            {categories.map((cat, idx) => (
+              <div key={cat.id} className="rounded-xl border border-slate-800 bg-slate-900 p-5">
+                <div className="mb-3 flex items-center justify-between">
+                  <div>
+                    <h3 className="font-bold text-white">{cat.name}</h3>
+                    <span className="text-xs text-amber-400">{cat.bookingMode}</span>
+                  </div>
+                  <button
+                    onClick={() => void updatePricing(cat)}
+                    className="rounded-lg bg-amber-500 px-3 py-1.5 text-xs font-semibold text-slate-950 hover:bg-amber-400"
+                  >
+                    Save
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-2 gap-3 text-xs">
+                  {[
+                    { key: 'baseFare', label: 'Base Fare (₹)' },
+                    { key: 'perKmRate', label: 'Per Km (₹)' },
+                    { key: 'perHourRate', label: 'Per Hour (₹)' },
+                    { key: 'mobilizationFee', label: 'Mobilization (₹)' },
+                    { key: 'commissionPct', label: 'Commission (%)' },
+                  ].map((f) => (
+                    <label key={f.key} className="block">
+                      <span className="text-slate-400">{f.label}</span>
+                      <input
+                        type="number"
+                        value={cat[f.key]}
+                        onChange={(e) => {
+                          const updated = [...categories];
+                          updated[idx] = { ...updated[idx], [f.key]: e.target.value };
+                          setCategories(updated);
+                        }}
+                        className="mt-1 w-full rounded border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-white"
+                      />
+                    </label>
+                  ))}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </main>
+    </div>
+  );
+}
+export default App;

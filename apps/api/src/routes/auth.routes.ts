@@ -1,0 +1,142 @@
+import { Router } from 'express';
+import bcrypt from 'bcryptjs';
+import { z } from 'zod';
+import { pool, withTransaction } from '../config/db';
+import { authenticate, signToken } from '../middleware/auth';
+
+const router = Router();
+
+const registerSchema = z.object({
+  phone: z.string().min(10).max(15),
+  name: z.string().min(2).max(120),
+  email: z.string().email().optional().or(z.literal('')),
+  pin: z.string().min(4).max(32),
+  role: z.enum(['CUSTOMER', 'DRIVER']).default('CUSTOMER'),
+});
+
+const loginSchema = z.object({
+  phone: z.string().min(10).max(15),
+  pin: z.string().min(4).max(32),
+});
+
+router.post('/register', async (req, res, next) => {
+  try {
+    const body = registerSchema.parse(req.body);
+    const passwordHash = await bcrypt.hash(body.pin, 10);
+
+    const user = await withTransaction(async (client) => {
+      const existing = await client.query('SELECT id FROM users WHERE phone = $1', [body.phone]);
+      if (existing.rows.length > 0) {
+        const err = new Error('Phone number already registered') as Error & { status?: number };
+        err.status = 409;
+        throw err;
+      }
+
+      const inserted = await client.query(
+        `INSERT INTO users (phone, name, email, password_hash, role)
+         VALUES ($1, $2, $3, $4, $5)
+         RETURNING id, phone, name, email, role, created_at`,
+        [body.phone, body.name, body.email || null, passwordHash, body.role]
+      );
+      const created = inserted.rows[0];
+
+      if (body.role === 'DRIVER') {
+        await client.query(`INSERT INTO driver_profiles (user_id) VALUES ($1)`, [created.id]);
+      }
+
+      return created;
+    });
+
+    const token = signToken({ userId: user.id, role: user.role, phone: user.phone });
+    res.status(201).json({ token, user });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.post('/login', async (req, res, next) => {
+  try {
+    const body = loginSchema.parse(req.body);
+    const result = await pool.query(
+      `SELECT id, phone, name, email, role, password_hash, is_active FROM users WHERE phone = $1`,
+      [body.phone]
+    );
+
+    const user = result.rows[0];
+    if (!user || !(await bcrypt.compare(body.pin, user.password_hash))) {
+      res.status(401).json({ error: 'Invalid phone number or PIN' });
+      return;
+    }
+    if (!user.is_active) {
+      res.status(403).json({ error: 'Account is suspended. Contact support.' });
+      return;
+    }
+
+    const token = signToken({ userId: user.id, role: user.role, phone: user.phone });
+    res.json({
+      token,
+      user: {
+        id: user.id,
+        phone: user.phone,
+        name: user.name,
+        email: user.email,
+        role: user.role,
+      },
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.get('/me', authenticate, async (req, res, next) => {
+  try {
+    const userRes = await pool.query(
+      `SELECT id, phone, name, email, role, is_active, created_at FROM users WHERE id = $1`,
+      [req.user!.userId]
+    );
+    const user = userRes.rows[0];
+    if (!user) {
+      res.status(404).json({ error: 'User not found' });
+      return;
+    }
+
+    if (user.role === 'DRIVER') {
+      const profileRes = await pool.query(
+        `SELECT dp.*,
+                ST_Y(dp.current_location::geometry) AS lat,
+                ST_X(dp.current_location::geometry) AS lng
+         FROM driver_profiles dp WHERE dp.user_id = $1`,
+        [user.id]
+      );
+      const vehiclesRes = await pool.query(
+        `SELECT v.*, vc.name AS category_name, vc.slug AS category_slug, vc.booking_mode
+         FROM vehicles v
+         JOIN vehicle_categories vc ON vc.id = v.category_id
+         WHERE v.driver_id = $1`,
+        [user.id]
+      );
+      res.json({ user, driverProfile: profileRes.rows[0] ?? null, vehicles: vehiclesRes.rows });
+      return;
+    }
+
+    res.json({ user });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Save device FCM token for free Firebase push notifications (Driver & Customer apps)
+router.post('/fcm-token', authenticate, async (req, res, next) => {
+  try {
+    const { fcmToken } = z.object({ fcmToken: z.string().min(10).max(500) }).parse(req.body);
+    await pool.query(`UPDATE users SET fcm_token = $2, updated_at = NOW() WHERE id = $1`, [
+      req.user!.userId,
+      fcmToken,
+    ]);
+    res.json({ ok: true });
+  } catch (err) {
+    next(err);
+  }
+});
+
+export default router;

@@ -1,0 +1,19 @@
+{
+  "expo": {
+    "name": "BookAWheel",
+    "slug": "bookawheel-customer",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "dark",
+    "android": {
+      "package": "com.bookawheel.customer",
+      "permissions": ["ACCESS_COARSE_LOCATION", "ACCESS_FINE_LOCATION"]
+    },
+    "ios": {
+      "bundleIdentifier": "com.bookawheel.customer",
+      "infoPlist": {
+        "NSLocationWhenInUseUsageDescription": "BookAWheel uses your location to set pickup or work-site address and show nearby vehicles."
+      }
+    }
+  }
+}

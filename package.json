@@ -1,0 +1,24 @@
+{
+  "name": "bookawheel-monorepo",
+  "version": "1.0.0",
+  "private": true,
+  "workspaces": [
+    "packages/*",
+    "apps/api",
+    "apps/admin-web"
+  ],
+  "scripts": {
+    "dev:api": "npm run dev --workspace=@bookawheel/api",
+    "dev:admin": "npm run dev --workspace=@bookawheel/admin-web",
+    "dev:driver": "npm --prefix apps/driver-app run start",
+    "dev:customer": "npm --prefix apps/customer-app run start",
+    "build:shared": "npm run build --workspace=@bookawheel/shared",
+    "build:api": "npm run build --workspace=@bookawheel/api",
+    "build:admin": "npm run build --workspace=@bookawheel/admin-web",
+    "db:up": "docker compose up -d",
+    "db:down": "docker compose down",
+    "db:migrate": "npm run migrate --workspace=@bookawheel/api",
+    "db:seed": "npm run seed --workspace=@bookawheel/api",
+    "test": "npm run test --workspace=@bookawheel/api"
+  }
+}

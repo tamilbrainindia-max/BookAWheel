@@ -1,0 +1,99 @@
+import { pool } from '../config/db';
+import { getIO } from '../sockets';
+import { sendPushNotification } from './push.service';
+
+export interface ReminderResult {
+  processed: number;
+  bookingIds: string[];
+}
+
+/**
+ * Finds all assigned pre-bookings starting within the next 30 minutes that have not
+ * had a reminder sent yet, marks reminder_sent_at atomically, and dispatches
+ * both FCM Push Notification and live Socket.IO alert.
+ */
+export async function processPrebookingReminders(): Promise<ReminderResult> {
+  const res = await pool.query(
+    `WITH due AS (
+       SELECT b.id
+       FROM bookings b
+       WHERE b.is_scheduled = TRUE
+         AND b.status = 'DRIVER_ASSIGNED'
+         AND b.driver_id IS NOT NULL
+         AND b.reminder_sent_at IS NULL
+         AND b.scheduled_at <= NOW() + INTERVAL '30 minutes'
+         AND b.scheduled_at >= NOW() - INTERVAL '15 minutes'
+       FOR UPDATE SKIP LOCKED
+     )
+     UPDATE bookings b
+     SET reminder_sent_at = NOW(), updated_at = NOW()
+     FROM due, vehicle_categories vc, users du, users cu
+     WHERE b.id = due.id
+       AND vc.id = b.category_id
+       AND du.id = b.driver_id
+       AND cu.id = b.customer_id
+     RETURNING b.id, b.driver_id, b.customer_id, b.scheduled_at, b.pickup_address,
+               vc.name AS category_name,
+               du.fcm_token AS driver_fcm_token, du.name AS driver_name,
+               cu.name AS customer_name, cu.phone AS customer_phone`
+  );
+
+  const bookingIds: string[] = [];
+  for (const row of res.rows) {
+    bookingIds.push(row.id);
+    const timeStr = new Date(row.scheduled_at).toLocaleTimeString([], {
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+    const title = `Upcoming ${row.category_name} Pre-Booking (${timeStr})`;
+    const body = `Pickup at ${row.pickup_address} for ${row.customer_name} (${row.customer_phone})`;
+
+    // 1. Send Free Firebase Push Notification (FCM)
+    await sendPushNotification({
+      fcmToken: row.driver_fcm_token,
+      title,
+      body,
+      data: {
+        type: 'PREBOOKING_REMINDER',
+        bookingId: row.id,
+        scheduledAt: new Date(row.scheduled_at).toISOString(),
+      },
+    });
+
+    // 2. Emit live Socket.IO alert to Driver, Customer, and Admin
+    try {
+      const io = getIO();
+      const alertPayload = {
+        bookingId: row.id,
+        title,
+        body,
+        scheduledAt: row.scheduled_at,
+        pickupAddress: row.pickup_address,
+        categoryName: row.category_name,
+        driverName: row.driver_name,
+        customerName: row.customer_name,
+      };
+      io.to(`user:${row.driver_id}`).emit('booking:prebooking_reminder', alertPayload);
+      io.to(`user:${row.customer_id}`).emit('booking:prebooking_reminder', alertPayload);
+      io.to('admin:fleet').emit('booking:prebooking_reminder', alertPayload);
+    } catch {
+      // Socket.IO may not be initialized in standalone test runs
+    }
+  }
+
+  if (bookingIds.length > 0) {
+    console.log(`[PreBooking Reminder] Sent ${bookingIds.length} reminder(s):`, bookingIds);
+  }
+
+  return { processed: bookingIds.length, bookingIds };
+}
+
+export function startPrebookingReminderScheduler() {
+  // Check every 60 seconds for pre-bookings starting within 30 minutes
+  setInterval(() => {
+    void processPrebookingReminders().catch((err) => {
+      console.error('[PreBooking Reminder] Job error:', err);
+    });
+  }, 60_000);
+  console.log('[PreBooking Reminder] Scheduler started (60s interval, 30m lead time)');
+}
