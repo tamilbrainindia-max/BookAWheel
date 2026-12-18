@@ -44,3 +44,7 @@
 5. **Hybrid Maps Setup (₹0 Now, 1-Line Google Upgrade Later):**
    - Today: Free OpenStreetMap (Nominatim) search/reverse-geocode + Free OSRM routing + Free Leaflet live maps + optional Customer "Pick Exact Location on Map" + Free Google Maps turn-by-turn deep link for drivers.
    - Later: Paste `GOOGLE_MAPS_API_KEY=...` in `apps/api/.env` and restart API — `/api/v1/maps/search` and `/api/v1/maps/reverse` auto-switch to Google Places/Geocoding while keeping Admin Fleet Map, OSRM routing, and Driver Navigation free.
+6. **Meta WhatsApp Cloud API Login OTP (Pluggable, ₹0 Dev Mock Today):**
+   - Endpoints: `POST /api/v1/auth/request-otp` & `POST /api/v1/auth/verify-otp` (Redis-backed 5-min TTL, 30s cooldown, max 5 attempts).
+   - Udyam MSME Registration: `UDYAM-TN-18-0116620` (`BOOKAWHEEL`, Proprietary, Services, NIC `62099`).
+   - Once Meta approves, paste `WHATSAPP_PHONE_NUMBER_ID`, `WHATSAPP_ACCESS_TOKEN`, and `WHATSAPP_OTP_TEMPLATE_NAME` into `apps/api/.env`.

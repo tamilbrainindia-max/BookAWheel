@@ -16,6 +16,10 @@ const envSchema = z.object({
   FIREBASE_PROJECT_ID: z.string().optional().default(''),
   FIREBASE_CLIENT_EMAIL: z.string().optional().default(''),
   FIREBASE_PRIVATE_KEY: z.string().optional().default(''),
+  OTP_SECRET: z.string().default('bookawheel_dev_otp_secret_change_in_prod'),
+  WHATSAPP_PHONE_NUMBER_ID: z.string().optional().default(''),
+  WHATSAPP_ACCESS_TOKEN: z.string().optional().default(''),
+  WHATSAPP_OTP_TEMPLATE_NAME: z.string().default('bookawheel_login_otp'),
 });
 
 export const env = envSchema.parse(process.env);

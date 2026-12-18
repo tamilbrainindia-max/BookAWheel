@@ -3,6 +3,7 @@ import bcrypt from 'bcryptjs';
 import { z } from 'zod';
 import { pool, withTransaction } from '../config/db';
 import { authenticate, signToken } from '../middleware/auth';
+import { requestLoginOtp, verifyLoginOtp } from '../services/whatsappOtp.service';
 
 const router = Router();
 
@@ -120,6 +121,83 @@ router.get('/me', authenticate, async (req, res, next) => {
     }
 
     res.json({ user });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Request 6-digit Login OTP via Meta WhatsApp Cloud API (or ₹0 dev mock when unconfigured)
+router.post('/request-otp', async (req, res, next) => {
+  try {
+    const { phone } = z.object({ phone: z.string().min(10).max(15) }).parse(req.body);
+    const result = await requestLoginOtp(phone.trim());
+    res.json({ ok: true, ...result });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Verify 6-digit WhatsApp OTP -> logs in existing user or auto-registers new Customer/Driver
+router.post('/verify-otp', async (req, res, next) => {
+  try {
+    const body = z
+      .object({
+        phone: z.string().min(10).max(15),
+        otp: z.string().length(6),
+        name: z.string().min(2).max(120).optional(),
+        role: z.enum(['CUSTOMER', 'DRIVER']).default('CUSTOMER'),
+      })
+      .parse(req.body);
+
+    const phone = body.phone.trim();
+    await verifyLoginOtp(phone, body.otp);
+
+    const existingRes = await pool.query(
+      `SELECT id, phone, name, email, role, is_active FROM users WHERE phone = $1`,
+      [phone]
+    );
+
+    let user = existingRes.rows[0];
+    if (!user) {
+      if (!body.name) {
+        res.status(404).json({
+          error: 'New user — please provide your name to complete registration',
+          needsRegistration: true,
+        });
+        return;
+      }
+      const randomPinHash = await bcrypt.hash(Math.random().toString(36).slice(2), 10);
+      user = await withTransaction(async (client) => {
+        const inserted = await client.query(
+          `INSERT INTO users (phone, name, password_hash, role)
+           VALUES ($1, $2, $3, $4)
+           RETURNING id, phone, name, email, role, is_active`,
+          [phone, body.name!.trim(), randomPinHash, body.role]
+        );
+        const created = inserted.rows[0];
+        if (body.role === 'DRIVER') {
+          await client.query(`INSERT INTO driver_profiles (user_id) VALUES ($1)`, [created.id]);
+        }
+        return created;
+      });
+    }
+
+    if (!user.is_active) {
+      res.status(403).json({ error: 'Account is suspended. Contact support.' });
+      return;
+    }
+
+    const token = signToken({ userId: user.id, role: user.role, phone: user.phone });
+    res.json({
+      token,
+      user: {
+        id: user.id,
+        phone: user.phone,
+        name: user.name,
+        email: user.email,
+        role: user.role,
+      },
+    });
   } catch (err) {
     next(err);
   }
