@@ -25,10 +25,14 @@ export default function App() {
   const [categories, setCategories] = useState<any[]>([]);
   const [selectedCat, setSelectedCat] = useState<any>(null);
 
-  const [pickupAddress, setPickupAddress] = useState('T. Nagar, Chennai');
-  const [pickupCoords, setPickupCoords] = useState({ lat: 13.0418, lng: 80.2341 });
-  const [dropAddress, setDropAddress] = useState('Chennai Central Station');
-  const [dropCoords] = useState({ lat: 13.0827, lng: 80.2707 });
+  const [pickupAddress, setPickupAddress] = useState('');
+  const [pickupCoords, setPickupCoords] = useState<{ lat: number; lng: number } | null>(null);
+  const [dropAddress, setDropAddress] = useState('');
+  const [dropCoords, setDropCoords] = useState<{ lat: number; lng: number } | null>(null);
+  const [locLoading, setLocLoading] = useState(false);
+  const [locStatus, setLocStatus] = useState('');
+  const [pickupSuggestions, setPickupSuggestions] = useState<Array<{ displayName: string; lat: number; lng: number }>>([]);
+  const [dropSuggestions, setDropSuggestions] = useState<Array<{ displayName: string; lat: number; lng: number }>>([]);
   const [estimatedHours, setEstimatedHours] = useState('2');
   const [workNotes, setWorkNotes] = useState('');
 
@@ -44,6 +48,88 @@ export default function App() {
 
   const socketRef = useRef<Socket | null>(null);
 
+  async function detectCurrentLocation(authToken: string | null) {
+    setLocLoading(true);
+    setLocStatus('Detecting your live GPS location...');
+    try {
+      const enabled = await Location.hasServicesEnabledAsync();
+      if (!enabled) {
+        setLocStatus('Location (GPS) is turned off on your phone.');
+        Alert.alert('Enable GPS', 'Please turn on Location / GPS on your phone and tap "Use My Current Location".');
+        return;
+      }
+
+      const perm = await Location.requestForegroundPermissionsAsync();
+      if (perm.status !== 'granted') {
+        setLocStatus('Location permission denied.');
+        Alert.alert('Permission Needed', 'Allow location permission so BookAWheel can detect your pickup address.');
+        return;
+      }
+
+      let pos = await Location.getLastKnownPositionAsync({});
+      try {
+        pos = await Location.getCurrentPositionAsync({
+          accuracy: Location.Accuracy.Balanced,
+        });
+      } catch {
+        // Keep lastKnownPosition if fresh lock times out indoors
+      }
+
+      if (!pos) {
+        setLocStatus('Could not get GPS lock. Try outdoors or type your address.');
+        return;
+      }
+
+      const lat = pos.coords.latitude;
+      const lng = pos.coords.longitude;
+      setPickupCoords({ lat, lng });
+
+      try {
+        const rev = await apiRequest<{ address: string }>(
+          `/api/v1/maps/reverse?lat=${lat}&lng=${lng}`,
+          authToken
+        );
+        setPickupAddress(rev.address || `Live GPS (${lat.toFixed(5)}, ${lng.toFixed(5)})`);
+      } catch {
+        setPickupAddress(`Live GPS (${lat.toFixed(5)}, ${lng.toFixed(5)})`);
+      }
+      setPickupSuggestions([]);
+      setLocStatus('Live GPS detected');
+    } catch (err) {
+      setLocStatus(`GPS error: ${(err as Error).message}`);
+    } finally {
+      setLocLoading(false);
+    }
+  }
+
+  async function searchPlaces(query: string, target: 'pickup' | 'drop') {
+    if (target === 'pickup') {
+      setPickupAddress(query);
+      if (query.trim().length < 3) {
+        setPickupSuggestions([]);
+        return;
+      }
+    } else {
+      setDropAddress(query);
+      if (query.trim().length < 3) {
+        setDropSuggestions([]);
+        return;
+      }
+    }
+
+    try {
+      const bias = pickupCoords ? `&lat=${pickupCoords.lat}&lng=${pickupCoords.lng}` : '';
+      const res = await apiRequest<{ results: Array<{ displayName: string; lat: number; lng: number }> }>(
+        `/api/v1/maps/search?q=${encodeURIComponent(query.trim())}${bias}`,
+        token
+      );
+      if (target === 'pickup') setPickupSuggestions(res.results || []);
+      else setDropSuggestions(res.results || []);
+    } catch {
+      // Ignore transient search errors while typing
+    }
+  }
+
   async function initAfterAuth(authToken: string, userName: string) {
     setToken(authToken);
     setCustomerName(userName);
@@ -55,11 +141,7 @@ export default function App() {
     const histRes = await apiRequest<{ bookings: any[] }>('/api/v1/bookings', authToken);
     setHistory(histRes.bookings);
 
-    const perm = await Location.requestForegroundPermissionsAsync();
-    if (perm.status === 'granted') {
-      const pos = await Location.getCurrentPositionAsync({});
-      setPickupCoords({ lat: pos.coords.latitude, lng: pos.coords.longitude });
-    }
+    await detectCurrentLocation(authToken);
   }
 
   async function handleLogin() {
@@ -115,8 +197,16 @@ export default function App() {
 
   async function fetchEstimate() {
     if (!selectedCat || !token) return;
+    if (!pickupCoords) {
+      Alert.alert('Pickup Needed', 'Tap "Use My Current Location" or select a pickup place from suggestions.');
+      return;
+    }
+    const isHourly = selectedCat.bookingMode === 'HOURLY_SITE';
+    if (!isHourly && !dropCoords) {
+      Alert.alert('Drop Location Needed', 'Type your drop location and tap a suggested place.');
+      return;
+    }
     try {
-      const isHourly = selectedCat.bookingMode === 'HOURLY_SITE';
       const res = await apiRequest<any>('/api/v1/categories/estimate', token, {
         method: 'POST',
         body: JSON.stringify({
@@ -125,7 +215,7 @@ export default function App() {
           pickupLng: pickupCoords.lng,
           ...(isHourly
             ? { estimatedHours: Number(estimatedHours) || 1 }
-            : { dropLat: dropCoords.lat, dropLng: dropCoords.lng }),
+            : { dropLat: dropCoords!.lat, dropLng: dropCoords!.lng }),
         }),
       });
       setEstimate(res);
@@ -136,8 +226,16 @@ export default function App() {
 
   async function createBooking() {
     if (!selectedCat || !token) return;
+    if (!pickupCoords || !pickupAddress.trim()) {
+      Alert.alert('Pickup Needed', 'Tap "Use My Current Location" or select a pickup place from suggestions.');
+      return;
+    }
+    const isHourly = selectedCat.bookingMode === 'HOURLY_SITE';
+    if (!isHourly && (!dropCoords || !dropAddress.trim())) {
+      Alert.alert('Drop Location Needed', 'Type your drop location and tap a suggested place.');
+      return;
+    }
     try {
-      const isHourly = selectedCat.bookingMode === 'HOURLY_SITE';
       const res = await apiRequest<{ booking: any; dispatchedToDrivers: number }>(
         '/api/v1/bookings',
         token,
@@ -150,7 +248,7 @@ export default function App() {
             pickupAddress,
             ...(isHourly
               ? { estimatedHours: Number(estimatedHours) || 1, workNotes }
-              : { dropLat: dropCoords.lat, dropLng: dropCoords.lng, dropAddress }),
+              : { dropLat: dropCoords!.lat, dropLng: dropCoords!.lng, dropAddress }),
             paymentMethod: 'CASH',
           }),
         }
@@ -329,13 +427,45 @@ export default function App() {
                 {isHourlyMode ? 'Work-Site Details (Hourly Billing)' : 'Trip Details'}
               </Text>
 
+              <TouchableOpacity
+                style={[styles.secondaryBtn, { marginBottom: 10, borderColor: '#f59e0b', borderWidth: 1 }]}
+                onPress={() => detectCurrentLocation(token)}
+                disabled={locLoading}
+              >
+                <Text style={[styles.secondaryBtnText, { color: '#fbbf24' }]}>
+                  {locLoading ? 'Detecting GPS Location...' : '📍 Use My Current Location'}
+                </Text>
+              </TouchableOpacity>
+              {!!locStatus && <Text style={[styles.meta, { marginBottom: 8 }]}>{locStatus}</Text>}
+
               <TextInput
                 style={styles.input}
-                placeholder={isHourlyMode ? 'Work-Site Address' : 'Pickup Address'}
+                placeholder={isHourlyMode ? 'Search Work-Site Address' : 'Search Pickup Address'}
                 placeholderTextColor="#64748b"
                 value={pickupAddress}
-                onChangeText={setPickupAddress}
+                onChangeText={(txt) => searchPlaces(txt, 'pickup')}
               />
+              {pickupSuggestions.map((s, idx) => (
+                <TouchableOpacity
+                  key={`p-${idx}`}
+                  style={{
+                    backgroundColor: '#020617',
+                    borderColor: '#334155',
+                    borderWidth: 1,
+                    borderRadius: 8,
+                    padding: 10,
+                    marginBottom: 6,
+                  }}
+                  onPress={() => {
+                    setPickupAddress(s.displayName);
+                    setPickupCoords({ lat: s.lat, lng: s.lng });
+                    setPickupSuggestions([]);
+                    setEstimate(null);
+                  }}
+                >
+                  <Text style={{ color: '#e2e8f0', fontSize: 12 }}>📍 {s.displayName}</Text>
+                </TouchableOpacity>
+              ))}
 
               {isHourlyMode ? (
                 <>
@@ -356,13 +486,36 @@ export default function App() {
                   />
                 </>
               ) : (
-                <TextInput
-                  style={styles.input}
-                  placeholder="Drop Address"
-                  placeholderTextColor="#64748b"
-                  value={dropAddress}
-                  onChangeText={setDropAddress}
-                />
+                <>
+                  <TextInput
+                    style={styles.input}
+                    placeholder="Search Drop Address (e.g. Vallioor Bus Stand)"
+                    placeholderTextColor="#64748b"
+                    value={dropAddress}
+                    onChangeText={(txt) => searchPlaces(txt, 'drop')}
+                  />
+                  {dropSuggestions.map((s, idx) => (
+                    <TouchableOpacity
+                      key={`d-${idx}`}
+                      style={{
+                        backgroundColor: '#020617',
+                        borderColor: '#334155',
+                        borderWidth: 1,
+                        borderRadius: 8,
+                        padding: 10,
+                        marginBottom: 6,
+                      }}
+                      onPress={() => {
+                        setDropAddress(s.displayName);
+                        setDropCoords({ lat: s.lat, lng: s.lng });
+                        setDropSuggestions([]);
+                        setEstimate(null);
+                      }}
+                    >
+                      <Text style={{ color: '#e2e8f0', fontSize: 12 }}>🏁 {s.displayName}</Text>
+                    </TouchableOpacity>
+                  ))}
+                </>
               )}
 
               {estimate && (
