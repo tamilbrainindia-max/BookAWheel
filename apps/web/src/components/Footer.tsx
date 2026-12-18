@@ -93,6 +93,9 @@ export function Footer() {
             <Link href="/privacy-policy/" className="hover:text-amber-400">
               Privacy Policy
             </Link>
+            <Link href="/delete-account/" className="hover:text-amber-400">
+              Delete Account
+            </Link>
             <a href="/sitemap.xml" className="hover:text-amber-400">
               Sitemap
             </a>

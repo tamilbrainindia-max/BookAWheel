@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   Alert,
   Linking,
+  Modal,
   Platform,
   SafeAreaView,
   ScrollView,
@@ -91,6 +92,8 @@ export default function App() {
   const [startOtpInput, setStartOtpInput] = useState('');
   const [elapsedTick, setElapsedTick] = useState(0);
   const [updateInfo, setUpdateInfo] = useState<AppUpdateInfo | null>(null);
+  const [locationDisclosureOpen, setLocationDisclosureOpen] = useState(false);
+  const [locationDisclosed, setLocationDisclosed] = useState(false);
 
   const socketRef = useRef<Socket | null>(null);
 
@@ -258,10 +261,18 @@ export default function App() {
     };
   }, [token]);
 
-  async function toggleOnline(nextOnline: boolean) {
+  async function toggleOnline(nextOnline: boolean, skipDisclosure = false) {
     if (!token || !vehicle) {
       Alert.alert('Vehicle Required', 'Register and get your vehicle approved first.');
       return;
+    }
+    if (nextOnline && !skipDisclosure && !locationDisclosed) {
+      const existing = await Location.getForegroundPermissionsAsync().catch(() => null);
+      if (!existing || existing.status !== 'granted') {
+        setLocationDisclosureOpen(true);
+        return;
+      }
+      setLocationDisclosed(true);
     }
     try {
       if (nextOnline) {
@@ -423,6 +434,33 @@ export default function App() {
     Alert.alert('Trip Closed', 'Payment confirmed and added to your earnings.');
     setActiveBooking(null);
     await loadProfile(token);
+  }
+
+  function handleDeleteAccount() {
+    if (!token) return;
+    Alert.alert(
+      'Delete Driver Account Permanently?',
+      'Your name, mobile number, KYC documents, and push token will be permanently removed. This cannot be undone.',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Delete Account',
+          style: 'destructive',
+          onPress: async () => {
+            try {
+              await stopDriverGpsTracking();
+              await apiRequest('/api/v1/auth/me', token, { method: 'DELETE' });
+              setIsOnline(false);
+              setActiveBooking(null);
+              setToken(null);
+              Alert.alert('Account Deleted', 'Your BookAWheel Driver account and personal data have been deleted.');
+            } catch (err) {
+              Alert.alert('Could Not Delete', (err as Error).message);
+            }
+          },
+        },
+      ]
+    );
   }
 
   // ==================== LOGIN / REGISTER ====================
@@ -958,9 +996,58 @@ export default function App() {
                 ))
               )}
             </View>
+
+            <TouchableOpacity style={styles.dangerBtn} onPress={handleDeleteAccount}>
+              <Text style={styles.dangerBtnText}>Delete My Driver Account &amp; Data</Text>
+            </TouchableOpacity>
           </>
         )}
       </ScrollView>
+
+      {/* GOOGLE PLAY PROMINENT BACKGROUND LOCATION DISCLOSURE MODAL */}
+      <Modal
+        visible={locationDisclosureOpen}
+        animationType="fade"
+        transparent
+        onRequestClose={() => setLocationDisclosureOpen(false)}
+      >
+        <View style={styles.modalOverlay}>
+          <View style={styles.modalCard}>
+            <View style={{ alignItems: 'center', marginBottom: 8 }}>
+              <Ionicons name="location" size={38} color="#f59e0b" />
+            </View>
+            <Text style={[styles.sectionTitle, { textAlign: 'center', fontSize: 17 }]}>
+              Background Location Access
+            </Text>
+            <Text style={[styles.meta, { textAlign: 'center', marginTop: 6 }]}>
+              BookAWheel Driver collects location data to enable nearby ride/JCB booking dispatch
+              and live customer trip tracking even when the app is closed or not in use while you
+              are switched ON.
+            </Text>
+            <Text style={[styles.mutedText, { textAlign: 'center', marginTop: 6 }]}>
+              Location sharing stops immediately whenever you switch OFF.
+            </Text>
+            <View style={[styles.rowBtns, { marginTop: 16 }]}>
+              <TouchableOpacity
+                style={[styles.secondaryBtn, { flex: 1 }]}
+                onPress={() => setLocationDisclosureOpen(false)}
+              >
+                <Text style={styles.secondaryBtnText}>Not Now</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[styles.primaryBtn, { flex: 1.3 }]}
+                onPress={() => {
+                  setLocationDisclosureOpen(false);
+                  setLocationDisclosed(true);
+                  void toggleOnline(true, true);
+                }}
+              >
+                <Text style={styles.primaryBtnText}>Continue &amp; Allow</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
 
       {/* 3-TAB BOTTOM NAVIGATION BAR */}
       <View style={styles.bottomNav}>
@@ -1244,4 +1331,26 @@ const styles = StyleSheet.create({
   navItemActive: { backgroundColor: '#f59e0b18' },
   navLabel: { color: '#94a3b8', fontSize: 11, fontWeight: '700' },
   navLabelActive: { color: '#f59e0b' },
+  dangerBtn: {
+    backgroundColor: '#450a0a',
+    borderWidth: 1,
+    borderColor: '#ef444466',
+    borderRadius: 12,
+    paddingVertical: 13,
+    alignItems: 'center',
+  },
+  dangerBtnText: { color: '#fca5a5', fontWeight: '700', fontSize: 13 },
+  modalOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(2, 6, 23, 0.82)',
+    justifyContent: 'center',
+    padding: 20,
+  },
+  modalCard: {
+    backgroundColor: '#0f172a',
+    borderWidth: 1,
+    borderColor: '#f59e0b66',
+    borderRadius: 20,
+    padding: 20,
+  },
 });

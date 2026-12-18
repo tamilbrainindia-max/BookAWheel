@@ -257,4 +257,57 @@ router.post('/fcm-token', authenticate, async (req, res, next) => {
   }
 });
 
+// Google Play Compliance: Self-service Account & PII Deletion for Customer / Driver
+router.delete('/me', authenticate, async (req, res, next) => {
+  try {
+    const userId = req.user!.userId;
+    if (req.user!.role === 'ADMIN') {
+      res.status(403).json({ error: 'Admin accounts cannot be self-deleted' });
+      return;
+    }
+
+    const active = await pool.query(
+      `SELECT id FROM bookings
+       WHERE (customer_id = $1 OR driver_id = $1)
+         AND status IN ('DRIVER_ASSIGNED', 'DRIVER_ARRIVED', 'IN_PROGRESS', 'PAUSED')
+       LIMIT 1`,
+      [userId]
+    );
+    if (active.rows.length > 0) {
+      res.status(400).json({ error: 'Complete or cancel your active booking before deleting your account.' });
+      return;
+    }
+
+    await withTransaction(async (client) => {
+      const anonPhone = `del_${userId.slice(0, 8)}`;
+      await client.query(
+        `UPDATE users
+         SET name = 'Deleted User',
+             phone = $2,
+             email = NULL,
+             fcm_token = NULL,
+             is_active = FALSE,
+             updated_at = NOW()
+         WHERE id = $1`,
+        [userId, anonPhone]
+      );
+      await client.query(
+        `UPDATE driver_profiles
+         SET is_online = FALSE,
+             license_no = NULL,
+             license_doc_url = NULL,
+             current_location = NULL,
+             updated_at = NOW()
+         WHERE user_id = $1`,
+        [userId]
+      );
+      await client.query(`UPDATE vehicles SET is_active = FALSE WHERE driver_id = $1`, [userId]);
+    });
+
+    res.json({ ok: true, message: 'Account and personal data deleted successfully.' });
+  } catch (err) {
+    next(err);
+  }
+});
+
 export default router;

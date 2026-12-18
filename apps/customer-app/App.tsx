@@ -564,6 +564,32 @@ export default function App() {
     setDriverLiveLoc(null);
   }
 
+  function handleDeleteAccount() {
+    if (!token) return;
+    Alert.alert(
+      'Delete Account Permanently?',
+      'Your name, phone number, email, and saved push token will be permanently removed. This cannot be undone.',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Delete Account',
+          style: 'destructive',
+          onPress: async () => {
+            try {
+              await apiRequest('/api/v1/auth/me', token, { method: 'DELETE' });
+              setHistoryOpen(false);
+              setActiveBooking(null);
+              setToken(null);
+              Alert.alert('Account Deleted', 'Your BookAWheel account and personal data have been deleted.');
+            } catch (err) {
+              Alert.alert('Could Not Delete', (err as Error).message);
+            }
+          },
+        },
+      ]
+    );
+  }
+
   // ==================== LOGIN / REGISTER SCREEN ====================
   if (!token) {
     return (
@@ -1267,6 +1293,13 @@ export default function App() {
                 ))
               )}
             </ScrollView>
+
+            <TouchableOpacity
+              style={[styles.dangerBtn, { marginTop: 14 }]}
+              onPress={handleDeleteAccount}
+            >
+              <Text style={styles.dangerBtnText}>Delete My Account &amp; Data</Text>
+            </TouchableOpacity>
           </View>
         </View>
       </Modal>

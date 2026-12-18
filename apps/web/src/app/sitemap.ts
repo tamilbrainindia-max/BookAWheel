@@ -10,6 +10,7 @@ export default function sitemap(): MetadataRoute.Sitemap {
     { url: `${SITE.url}/drivers/`, lastModified: now, changeFrequency: 'weekly', priority: 0.9 },
     { url: `${SITE.url}/contact/`, lastModified: now, changeFrequency: 'monthly', priority: 0.7 },
     { url: `${SITE.url}/privacy-policy/`, lastModified: now, changeFrequency: 'yearly', priority: 0.4 },
+    { url: `${SITE.url}/delete-account/`, lastModified: now, changeFrequency: 'yearly', priority: 0.4 },
   ];
 
   const serviceRoutes: MetadataRoute.Sitemap = SERVICES.map((s) => ({
