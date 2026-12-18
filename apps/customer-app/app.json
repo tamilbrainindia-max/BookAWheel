@@ -8,6 +8,7 @@
     "userInterfaceStyle": "dark",
     "android": {
       "package": "com.bookawheel.customer",
+      "googleServicesFile": "./google-services.json",
       "adaptiveIcon": {
         "foregroundImage": "./assets/icon.png",
         "backgroundColor": "#020617"

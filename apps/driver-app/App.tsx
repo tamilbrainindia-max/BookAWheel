@@ -193,7 +193,7 @@ export default function App() {
   }
 
   async function loadProfile(authToken: string) {
-    void initNotifications();
+    void initNotifications(authToken);
     const [me, catRes, earn, hist, open, sched] = await Promise.all([
       apiRequest<any>('/api/v1/auth/me', authToken),
       apiRequest<{ categories: any[] }>('/api/v1/categories', authToken),

@@ -1,5 +1,6 @@
 import { Platform } from 'react-native';
 import * as Notifications from 'expo-notifications';
+import { apiRequest } from './api';
 
 export const ALERT_CHANNEL_ID = 'bookawheel-driver-alerts';
 
@@ -13,7 +14,7 @@ Notifications.setNotificationHandler({
   }),
 });
 
-export async function initNotifications(): Promise<boolean> {
+export async function initNotifications(authToken?: string | null): Promise<boolean> {
   try {
     if (Platform.OS === 'android') {
       await Notifications.setNotificationChannelAsync(ALERT_CHANNEL_ID, {
@@ -28,9 +29,27 @@ export async function initNotifications(): Promise<boolean> {
     }
 
     const { status: existing } = await Notifications.getPermissionsAsync();
-    if (existing === 'granted') return true;
-    const { status } = await Notifications.requestPermissionsAsync();
-    return status === 'granted';
+    let granted = existing === 'granted';
+    if (!granted) {
+      const { status } = await Notifications.requestPermissionsAsync();
+      granted = status === 'granted';
+    }
+
+    if (granted && authToken) {
+      try {
+        const deviceToken = await Notifications.getDevicePushTokenAsync();
+        const fcmToken = typeof deviceToken.data === 'string' ? deviceToken.data : '';
+        if (fcmToken.length >= 10) {
+          await apiRequest('/api/v1/auth/fcm-token', authToken, {
+            method: 'POST',
+            body: JSON.stringify({ fcmToken }),
+          });
+        }
+      } catch {
+        // Fallback to local notifications if device FCM token unavailable
+      }
+    }
+    return granted;
   } catch {
     return false;
   }

@@ -1,0 +1,48 @@
+{
+  "project_info": {
+    "project_number": "921548544366",
+    "project_id": "bookawheel-4ac95",
+    "storage_bucket": "bookawheel-4ac95.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:921548544366:android:5a8e9b06b38b84b0ff097f",
+        "android_client_info": {
+          "package_name": "com.bookawheel.customer"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBV1REeokze6LE4RgALuNNToGhh5wiE3Gg"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:921548544366:android:ee2b5b677e6f50efff097f",
+        "android_client_info": {
+          "package_name": "com.bookawheel.driver"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBV1REeokze6LE4RgALuNNToGhh5wiE3Gg"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

@@ -7,6 +7,7 @@ import { authenticate, requireRole } from '../middleware/auth';
 import { getRouteMetrics } from '../services/routing.service';
 import { calculateEstimatedFare, computeWorkMinutes } from '../services/fare.service';
 import { findNearbyDrivers } from '../services/tracking.service';
+import { sendPushNotification } from '../services/push.service';
 import { getIO } from '../sockets';
 
 const router = Router();
@@ -214,6 +215,23 @@ router.post('/', authenticate, requireRole('CUSTOMER'), async (req, res, next) =
         distanceToPickupKm: d.distanceKm,
         expiresInSec: 30,
       });
+    }
+
+    // Send real FCM push notification to nearby drivers (wakes phone even if app is closed)
+    if (nearbyDrivers.length > 0) {
+      const drvIds = nearbyDrivers.map((d) => d.driverId);
+      const tokenRows = await pool.query(
+        `SELECT id, fcm_token FROM users WHERE id = ANY($1::uuid[]) AND fcm_token IS NOT NULL`,
+        [drvIds]
+      );
+      for (const row of tokenRows.rows) {
+        void sendPushNotification({
+          fcmToken: row.fcm_token,
+          title: `🚕 New ${driverPayload.categoryName} Request • ₹${driverPayload.estimatedFare}`,
+          body: `Pickup: ${driverPayload.pickupAddress}`,
+          data: { bookingId: driverPayload.id, type: 'NEW_REQUEST' },
+        });
+      }
     }
 
     res.status(201).json({
@@ -439,6 +457,19 @@ router.post('/:id/arrive', authenticate, requireRole('DRIVER'), async (req, res,
       SOCKET_EVENTS.BOOKING_UPDATED,
       formatBookingRow(updated, true)
     );
+
+    const custTokenRes = await pool.query(`SELECT fcm_token FROM users WHERE id = $1`, [
+      updated.customer_id,
+    ]);
+    if (custTokenRes.rows[0]?.fcm_token) {
+      void sendPushNotification({
+        fcmToken: custTokenRes.rows[0].fcm_token,
+        title: '📍 Driver Has Arrived!',
+        body: `${updated.driver_name || 'Your driver'} is at pickup. Share OTP ${updated.start_otp || ''} to start.`,
+        data: { bookingId: updated.id, type: 'DRIVER_ARRIVED' },
+      });
+    }
+
     res.json({ booking: formatBookingRow(updated, false) });
   } catch (err) {
     next(err);
@@ -504,6 +535,19 @@ router.post('/:id/start', authenticate, requireRole('DRIVER'), async (req, res, 
       SOCKET_EVENTS.BOOKING_UPDATED,
       formatBookingRow(updated, true)
     );
+
+    const custTokenRes = await pool.query(`SELECT fcm_token FROM users WHERE id = $1`, [
+      updated.customer_id,
+    ]);
+    if (custTokenRes.rows[0]?.fcm_token) {
+      void sendPushNotification({
+        fcmToken: custTokenRes.rows[0].fcm_token,
+        title: '📍 Driver Has Arrived!',
+        body: `${updated.driver_name || 'Your driver'} is at pickup. Share OTP ${updated.start_otp || ''} to start.`,
+        data: { bookingId: updated.id, type: 'DRIVER_ARRIVED' },
+      });
+    }
+
     res.json({ booking: formatBookingRow(updated, false) });
   } catch (err) {
     next(err);

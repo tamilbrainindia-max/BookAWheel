@@ -333,7 +333,7 @@ export default function App() {
   async function initAfterAuth(authToken: string, userName: string) {
     setToken(authToken);
     setCustomerName(userName);
-    void initNotifications();
+    void initNotifications(authToken);
 
     const catRes = await apiRequest<{ categories: any[] }>('/api/v1/categories', authToken);
     setCategories(catRes.categories);
