@@ -31,6 +31,16 @@ import {
   SavedSession,
   saveSession,
 } from './src/lib/authSession';
+import {
+  loadRecentPlaces,
+  loadSavedPlaces,
+  RecentPlace,
+  recordRecentPlace,
+  removeSavedPlace,
+  SavedPlace,
+  SavedPlaceSlot,
+  upsertSavedPlace,
+} from './src/lib/placesStore';
 
 type BottomTab = 'PASSENGER' | 'NON_PASSENGER' | 'PREBOOK';
 type VehicleGroup = 'PASSENGER' | 'NON_PASSENGER';
@@ -141,6 +151,11 @@ export default function App() {
   const [phone, setPhone] = useState('');
   const [pin, setPin] = useState('');
   const [customerName, setCustomerName] = useState('');
+  const [customerPhone, setCustomerPhone] = useState('');
+  const [profileOpen, setProfileOpen] = useState(false);
+  const [activeLocField, setActiveLocField] = useState<'pickup' | 'drop'>('drop');
+  const [savedPlaces, setSavedPlaces] = useState<SavedPlace[]>([]);
+  const [recentPlaces, setRecentPlaces] = useState<RecentPlace[]>([]);
 
   const [activeTab, setActiveTab] = useState<BottomTab>('PASSENGER');
   const [prebookGroup, setPrebookGroup] = useState<VehicleGroup>('PASSENGER');
@@ -373,21 +388,68 @@ export default function App() {
     }
   }
 
-  async function initAfterAuth(authToken: string, userName: string) {
+  async function initAfterAuth(authToken: string, userName: string, userPhone = '') {
     setToken(authToken);
     setCustomerName(userName);
+    if (userPhone) setCustomerPhone(userPhone);
     void initNotifications(authToken);
 
-    const catRes = await apiRequest<{ categories: any[] }>('/api/v1/categories', authToken);
+    const [catRes, histRes, saved, recent, meRes] = await Promise.all([
+      apiRequest<{ categories: any[] }>('/api/v1/categories', authToken),
+      apiRequest<{ bookings: any[] }>('/api/v1/bookings', authToken),
+      loadSavedPlaces(),
+      loadRecentPlaces(),
+      apiRequest<any>('/api/v1/auth/me', authToken).catch(() => null),
+    ]);
     setCategories(catRes.categories);
     const firstPassenger = catRes.categories.find((c) => classifyGroup(c) === 'PASSENGER');
     if (firstPassenger) setSelectedCat(firstPassenger);
     else if (catRes.categories.length > 0) setSelectedCat(catRes.categories[0]);
 
-    const histRes = await apiRequest<{ bookings: any[] }>('/api/v1/bookings', authToken);
     setHistory(histRes.bookings);
+    setSavedPlaces(saved);
+    setRecentPlaces(recent);
+    if (meRes?.user?.phone) setCustomerPhone(meRes.user.phone);
 
     await detectCurrentLocation(authToken);
+  }
+
+  function applyPlaceToField(
+    place: { address: string; lat: number; lng: number },
+    target: 'pickup' | 'drop'
+  ) {
+    if (target === 'pickup') {
+      setPickupAddress(place.address);
+      setPickupCoords({ lat: place.lat, lng: place.lng });
+      setPickupSuggestions([]);
+    } else {
+      setDropAddress(place.address);
+      setDropCoords({ lat: place.lat, lng: place.lng });
+      setDropSuggestions([]);
+    }
+    setEstimate(null);
+  }
+
+  async function saveCurrentLocationAs(slot: SavedPlaceSlot, label: string) {
+    const usePickup = activeLocField === 'pickup' || isHourlyMode || !dropCoords;
+    const addr = usePickup ? pickupAddress.trim() : dropAddress.trim();
+    const coords = usePickup ? pickupCoords : dropCoords;
+    if (!addr || !coords) {
+      Alert.alert(
+        'Select a Location First',
+        'Detect your GPS or pick an address from search before saving.'
+      );
+      return;
+    }
+    const updated = await upsertSavedPlace({
+      slot,
+      label,
+      address: addr,
+      lat: coords.lat,
+      lng: coords.lng,
+    });
+    setSavedPlaces(updated);
+    Alert.alert('Saved!', `"${addr.split(',')[0]}" saved as ${label}.`);
   }
 
   async function handleLogin() {
@@ -592,6 +654,20 @@ export default function App() {
       setActiveBooking(res.booking);
       setHistory((prev) => [res.booking, ...prev]);
       socketRef.current?.emit('booking:join', res.booking.id);
+      // Save Pickup & Drop into Recent Places for 1-tap reuse next time
+      let nextRecents = await recordRecentPlace({
+        address: pickupAddress.trim(),
+        lat: pickupCoords.lat,
+        lng: pickupCoords.lng,
+      });
+      if (!isHourlyMode && dropCoords && dropAddress.trim()) {
+        nextRecents = await recordRecentPlace({
+          address: dropAddress.trim(),
+          lat: dropCoords.lat,
+          lng: dropCoords.lng,
+        });
+      }
+      setRecentPlaces(nextRecents);
     } catch (err) {
       Alert.alert('Booking Failed', (err as Error).message);
     } finally {
@@ -804,18 +880,6 @@ export default function App() {
 
           <TouchableOpacity
             style={styles.iconBtn}
-            onPress={handleManualUpdateCheck}
-            accessibilityLabel="Check for App Update"
-          >
-            <Ionicons
-              name={updateInfo?.hasUpdate ? 'cloud-download' : 'cloud-download-outline'}
-              size={18}
-              color={updateInfo?.hasUpdate ? '#fbbf24' : '#94a3b8'}
-            />
-          </TouchableOpacity>
-
-          <TouchableOpacity
-            style={styles.iconBtn}
             onPress={() => setHistoryOpen(true)}
             accessibilityLabel="Ride History"
           >
@@ -824,16 +888,14 @@ export default function App() {
 
           <TouchableOpacity
             style={styles.iconBtn}
-            onPress={async () => {
-              await clearSession();
-              setSavedSession(null);
-              setToken(null);
-              setActiveBooking(null);
-              setEstimate(null);
-            }}
-            accessibilityLabel="Sign Out"
+            onPress={() => setProfileOpen(true)}
+            accessibilityLabel="My Profile"
           >
-            <Ionicons name="log-out-outline" size={18} color="#94a3b8" />
+            <Ionicons
+              name={updateInfo?.hasUpdate ? 'person-circle' : 'person-circle-outline'}
+              size={20}
+              color={updateInfo?.hasUpdate ? '#fbbf24' : '#e2e8f0'}
+            />
           </TouchableOpacity>
         </View>
       </View>
@@ -1161,6 +1223,7 @@ export default function App() {
                   placeholder={isHourlyMode ? 'Search Work-Site Address' : 'Search Pickup Address'}
                   placeholderTextColor="#64748b"
                   value={pickupAddress}
+                  onFocus={() => setActiveLocField('pickup')}
                   onChangeText={(txt) => searchPlaces(txt, 'pickup')}
                 />
               </View>
@@ -1169,11 +1232,11 @@ export default function App() {
                 <TouchableOpacity
                   key={`p-${idx}`}
                   style={styles.suggestionRow}
-                  onPress={() => {
-                    setPickupAddress(s.displayName);
-                    setPickupCoords({ lat: s.lat, lng: s.lng });
-                    setPickupSuggestions([]);
-                    setEstimate(null);
+                  onPress={async () => {
+                    applyPlaceToField({ address: s.displayName, lat: s.lat, lng: s.lng }, 'pickup');
+                    setRecentPlaces(
+                      await recordRecentPlace({ address: s.displayName, lat: s.lat, lng: s.lng })
+                    );
                   }}
                 >
                   <Ionicons name="location-outline" size={14} color="#fbbf24" />
@@ -1224,6 +1287,7 @@ export default function App() {
                       placeholder="Search Drop Address (e.g. Vallioor Bus Stand)"
                       placeholderTextColor="#64748b"
                       value={dropAddress}
+                      onFocus={() => setActiveLocField('drop')}
                       onChangeText={(txt) => searchPlaces(txt, 'drop')}
                     />
                   </View>
@@ -1232,11 +1296,11 @@ export default function App() {
                     <TouchableOpacity
                       key={`d-${idx}`}
                       style={styles.suggestionRow}
-                      onPress={() => {
-                        setDropAddress(s.displayName);
-                        setDropCoords({ lat: s.lat, lng: s.lng });
-                        setDropSuggestions([]);
-                        setEstimate(null);
+                      onPress={async () => {
+                        applyPlaceToField({ address: s.displayName, lat: s.lat, lng: s.lng }, 'drop');
+                        setRecentPlaces(
+                          await recordRecentPlace({ address: s.displayName, lat: s.lat, lng: s.lng })
+                        );
                       }}
                     >
                       <Ionicons name="flag-outline" size={14} color="#34d399" />
@@ -1247,6 +1311,84 @@ export default function App() {
                   ))}
                 </>
               )}
+
+              {/* SAVED PLACES & RECENT PLACES (1-TAP FILL FOR PICKUP OR DROP) */}
+              <View style={styles.placesBox}>
+                <View style={styles.rowBetween}>
+                  <Text style={styles.placesHeader}>
+                    Saved Places (tap to set {isHourlyMode || activeLocField === 'pickup' ? 'From' : 'Drop'})
+                  </Text>
+                  <TouchableOpacity
+                    onPress={() =>
+                      setActiveLocField((f) => (f === 'pickup' ? 'drop' : 'pickup'))
+                    }
+                  >
+                    <Text style={styles.amberTiny}>
+                      Target: {isHourlyMode || activeLocField === 'pickup' ? 'From' : 'Drop'} ⇄
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+
+                <View style={styles.chipRow}>
+                  {(
+                    [
+                      { slot: 'home', label: 'Home', icon: 'home-outline' },
+                      { slot: 'work', label: 'Work', icon: 'briefcase-outline' },
+                      { slot: 'fav', label: 'Favorite', icon: 'star-outline' },
+                    ] as const
+                  ).map((item) => {
+                    const found = savedPlaces.find((p) => p.slot === item.slot);
+                    return (
+                      <TouchableOpacity
+                        key={item.slot}
+                        style={[styles.savedChip, found && styles.savedChipFilled]}
+                        onPress={() => {
+                          if (found) {
+                            applyPlaceToField(
+                              found,
+                              isHourlyMode ? 'pickup' : activeLocField
+                            );
+                          } else {
+                            void saveCurrentLocationAs(item.slot, item.label);
+                          }
+                        }}
+                        onLongPress={() => void saveCurrentLocationAs(item.slot, item.label)}
+                      >
+                        <Ionicons
+                          name={item.icon}
+                          size={13}
+                          color={found ? '#fbbf24' : '#94a3b8'}
+                        />
+                        <Text style={[styles.savedChipText, found && { color: '#fef3c7' }]}>
+                          {found ? item.label : `+ Save ${item.label}`}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+
+                {recentPlaces.length > 0 && (
+                  <>
+                    <Text style={[styles.placesHeader, { marginTop: 6 }]}>Recent Places</Text>
+                    <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+                      {recentPlaces.map((rp, i) => (
+                        <TouchableOpacity
+                          key={`rp-${i}`}
+                          style={styles.recentChip}
+                          onPress={() =>
+                            applyPlaceToField(rp, isHourlyMode ? 'pickup' : activeLocField)
+                          }
+                        >
+                          <Ionicons name="time-outline" size={12} color="#94a3b8" />
+                          <Text style={styles.recentChipText} numberOfLines={1}>
+                            {rp.address.split(',')[0]}
+                          </Text>
+                        </TouchableOpacity>
+                      ))}
+                    </ScrollView>
+                  </>
+                )}
+              </View>
 
               {/* PAYMENT METHOD TOGGLE */}
               <View style={styles.payRow}>
@@ -1351,6 +1493,101 @@ export default function App() {
           </Text>
         </TouchableOpacity>
       </View>
+
+      {/* CUSTOMER PROFILE MODAL */}
+      <Modal
+        visible={profileOpen}
+        animationType="slide"
+        transparent
+        onRequestClose={() => setProfileOpen(false)}
+      >
+        <View style={styles.modalOverlay}>
+          <View style={styles.modalSheet}>
+            <View style={styles.rowBetween}>
+              <Text style={styles.sectionTitle}>My Profile</Text>
+              <TouchableOpacity onPress={() => setProfileOpen(false)}>
+                <Ionicons name="close-circle" size={26} color="#94a3b8" />
+              </TouchableOpacity>
+            </View>
+
+            <View style={styles.profileHeaderCard}>
+              <View style={styles.profileAvatar}>
+                <Text style={styles.profileAvatarText}>
+                  {(customerName || 'C').slice(0, 2).toUpperCase()}
+                </Text>
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.profileName}>{customerName || 'BookAWheel Customer'}</Text>
+                <Text style={styles.meta}>📱 {customerPhone || 'Verified Mobile Account'}</Text>
+                <Text style={styles.amberTiny}>Total Rides: {history.length}</Text>
+              </View>
+            </View>
+
+            <Text style={[styles.fieldLabel, { marginTop: 12 }]}>
+              Saved Places ({savedPlaces.length})
+            </Text>
+            {savedPlaces.length === 0 ? (
+              <Text style={[styles.mutedText, { marginTop: 4 }]}>
+                No saved places yet. Tap "+ Save Home / Work / Favorite" on the booking screen.
+              </Text>
+            ) : (
+              savedPlaces.map((sp) => (
+                <View key={sp.slot} style={styles.profilePlaceRow}>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.historyTitle}>{sp.label}</Text>
+                    <Text style={styles.meta} numberOfLines={1}>
+                      {sp.address}
+                    </Text>
+                  </View>
+                  <TouchableOpacity
+                    onPress={async () => setSavedPlaces(await removeSavedPlace(sp.slot))}
+                  >
+                    <Ionicons name="trash-outline" size={18} color="#f87171" />
+                  </TouchableOpacity>
+                </View>
+              ))
+            )}
+
+            <View style={{ gap: 10, marginTop: 16 }}>
+              <TouchableOpacity
+                style={styles.secondaryBtn}
+                onPress={() => {
+                  setProfileOpen(false);
+                  void handleManualUpdateCheck();
+                }}
+              >
+                <Text style={styles.secondaryBtnText}>
+                  Check for App Update (Build #{CURRENT_BUILD_NUMBER || 'Dev'})
+                </Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                style={styles.secondaryBtn}
+                onPress={async () => {
+                  await clearSession();
+                  setProfileOpen(false);
+                  setSavedSession(null);
+                  setToken(null);
+                  setActiveBooking(null);
+                  setEstimate(null);
+                }}
+              >
+                <Text style={[styles.secondaryBtnText, { color: '#fbbf24' }]}>Sign Out</Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                style={styles.dangerBtn}
+                onPress={() => {
+                  setProfileOpen(false);
+                  handleDeleteAccount();
+                }}
+              >
+                <Text style={styles.dangerBtnText}>Delete My Account &amp; Data</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
 
       {/* RIDE HISTORY MODAL */}
       <Modal
@@ -1842,4 +2079,68 @@ const styles = StyleSheet.create({
   },
   historyTitle: { color: '#f8fafc', fontWeight: '700', fontSize: 13 },
   historyFare: { color: '#10b981', fontWeight: '800', fontSize: 13 },
+  placesBox: {
+    borderTopWidth: 1,
+    borderTopColor: '#1e293b',
+    paddingTop: 10,
+    gap: 6,
+  },
+  placesHeader: { color: '#94a3b8', fontSize: 11, fontWeight: '700' },
+  savedChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: '#020617',
+    borderWidth: 1,
+    borderColor: '#334155',
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 999,
+  },
+  savedChipFilled: {
+    borderColor: '#f59e0b66',
+    backgroundColor: '#451a0355',
+  },
+  savedChipText: { color: '#cbd5e1', fontSize: 11, fontWeight: '700' },
+  recentChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    maxWidth: 180,
+    backgroundColor: '#1e293b',
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 999,
+    marginRight: 8,
+  },
+  recentChipText: { color: '#e2e8f0', fontSize: 11, fontWeight: '600' },
+  profileHeaderCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    backgroundColor: '#020617',
+    borderWidth: 1,
+    borderColor: '#1e293b',
+    borderRadius: 16,
+    padding: 14,
+    marginTop: 12,
+  },
+  profileAvatar: {
+    width: 48,
+    height: 48,
+    borderRadius: 24,
+    backgroundColor: '#f59e0b',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  profileAvatarText: { color: '#020617', fontWeight: '900', fontSize: 18 },
+  profileName: { color: '#f8fafc', fontWeight: '800', fontSize: 16 },
+  profilePlaceRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    borderTopWidth: 1,
+    borderTopColor: '#1e293b',
+    paddingVertical: 10,
+  },
 });

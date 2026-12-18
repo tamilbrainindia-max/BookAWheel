@@ -659,7 +659,7 @@ export default function App() {
     <SafeAreaView style={styles.screen}>
       <StatusBar style="light" />
 
-      {/* FIXED TOP HEADER (ANDROID SAFE-AREA AWARE) */}
+      {/* CLEAN TOP HEADER (ON/OFF REMOVED FROM TOP BAR) */}
       <View style={styles.topHeader}>
         <View style={styles.headerLeft}>
           <View style={styles.logoMarkSm}>
@@ -676,19 +676,6 @@ export default function App() {
         </View>
 
         <View style={styles.headerRight}>
-          <View style={[styles.onlinePill, isOnline && styles.onlinePillActive]}>
-            <Text style={[styles.onlinePillText, isOnline && { color: '#34d399' }]}>
-              {isOnline ? 'ON' : 'OFF'}
-            </Text>
-            <Switch
-              value={isOnline}
-              onValueChange={toggleOnline}
-              trackColor={{ false: '#334155', true: '#059669' }}
-              thumbColor={isOnline ? '#34d399' : '#94a3b8'}
-              style={{ transform: [{ scaleX: 0.85 }, { scaleY: 0.85 }] }}
-            />
-          </View>
-
           <TouchableOpacity
             style={styles.iconBtn}
             onPress={handleManualUpdateCheck}
@@ -808,28 +795,83 @@ export default function App() {
               </View>
             )}
 
-            {/* Live GPS Card */}
-            <View style={styles.card}>
+            {/* HERO BIG GO ONLINE / YOU ARE ONLINE CARD */}
+            <View style={[styles.heroOnlineCard, isOnline && styles.heroOnlineCardActive]}>
               <View style={styles.rowBetween}>
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                  <Ionicons
-                    name="radio"
-                    size={16}
-                    color={isOnline ? '#34d399' : '#64748b'}
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                  <View
+                    style={[
+                      styles.radarDot,
+                      { backgroundColor: isOnline ? '#10b981' : '#64748b' },
+                    ]}
                   />
-                  <Text style={styles.sectionTitle}>
-                    {isOnline ? 'Live GPS Active' : 'You Are Offline'}
+                  <Text style={styles.heroStatusTitle}>
+                    {isOnline ? 'YOU ARE ONLINE' : 'YOU ARE OFFLINE'}
                   </Text>
                 </View>
                 <TouchableOpacity onPress={() => token && loadProfile(token)}>
                   <Ionicons name="refresh" size={18} color="#fbbf24" />
                 </TouchableOpacity>
               </View>
+
               <Text style={styles.meta}>
-                {coords
-                  ? gpsAddress || `GPS: ${coords.lat.toFixed(5)}, ${coords.lng.toFixed(5)}`
-                  : 'Switch ON at top right to broadcast live GPS and receive nearby jobs.'}
+                {isOnline
+                  ? `📍 ${gpsAddress || (coords ? `${coords.lat.toFixed(5)}, ${coords.lng.toFixed(5)}` : 'Live GPS broadcasting')}`
+                  : 'Go online to start receiving nearby instant rides & JCB bookings.'}
               </Text>
+
+              <TouchableOpacity
+                style={[styles.bigOnlineBtn, isOnline ? styles.bigOfflineBtn : styles.bigGoOnlineBtn]}
+                onPress={() => void toggleOnline(!isOnline)}
+              >
+                <Ionicons
+                  name={isOnline ? 'power' : 'radio'}
+                  size={22}
+                  color={isOnline ? '#ecfdf5' : '#020617'}
+                />
+                <View>
+                  <Text
+                    style={[
+                      styles.bigOnlineBtnTitle,
+                      isOnline && { color: '#ecfdf5' },
+                    ]}
+                  >
+                    {isOnline ? 'ONLINE — Tap to Go Offline' : 'GO ONLINE — Start Receiving Rides'}
+                  </Text>
+                  <Text
+                    style={[
+                      styles.bigOnlineBtnSub,
+                      isOnline && { color: '#a7f3d0' },
+                    ]}
+                  >
+                    {isOnline
+                      ? 'Live GPS & outside-app job alerts active'
+                      : 'Turns on live GPS & instant booking alerts'}
+                  </Text>
+                </View>
+              </TouchableOpacity>
+            </View>
+
+            {/* COMPACT 3-STAT QUICK STRIP */}
+            <View style={styles.statsRow}>
+              <View style={styles.statCard}>
+                <Text style={styles.statLabel}>Today</Text>
+                <Text style={styles.statVal}>₹{earnings.todayEarnings}</Text>
+              </View>
+              <View style={styles.statCard}>
+                <Text style={styles.statLabel}>Trips</Text>
+                <Text style={styles.statVal}>{earnings.todayTrips}</Text>
+              </View>
+              <View style={styles.statCard}>
+                <Text style={styles.statLabel}>
+                  {earnings.billingModel === 'SUBSCRIPTION' ? '0% Pass' : 'Comm. Due'}
+                </Text>
+                <Text style={[styles.statVal, { color: '#fbbf24', fontSize: 14 }]}>
+                  {earnings.billingModel === 'SUBSCRIPTION'
+                    ? 'Active'
+                    : `₹${earnings.commissionDue ?? 0}`}
+                </Text>
+              </View>
             </View>
 
             {/* Incoming Instant Request */}
@@ -1464,5 +1506,57 @@ const styles = StyleSheet.create({
     borderColor: '#f59e0b66',
     borderRadius: 20,
     padding: 20,
+  },
+  heroOnlineCard: {
+    backgroundColor: '#0f172a',
+    borderWidth: 1.5,
+    borderColor: '#334155',
+    borderRadius: 20,
+    padding: 16,
+    gap: 10,
+  },
+  heroOnlineCardActive: {
+    backgroundColor: '#022c22',
+    borderColor: '#10b981',
+  },
+  radarDot: {
+    width: 10,
+    height: 10,
+    borderRadius: 5,
+  },
+  heroStatusTitle: {
+    color: '#f8fafc',
+    fontSize: 15,
+    fontWeight: '900',
+    letterSpacing: 0.5,
+  },
+  bigOnlineBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 12,
+    borderRadius: 16,
+    paddingVertical: 16,
+    paddingHorizontal: 16,
+    marginTop: 4,
+  },
+  bigGoOnlineBtn: {
+    backgroundColor: '#f59e0b',
+  },
+  bigOfflineBtn: {
+    backgroundColor: '#059669',
+    borderWidth: 1,
+    borderColor: '#34d399',
+  },
+  bigOnlineBtnTitle: {
+    color: '#020617',
+    fontSize: 15,
+    fontWeight: '900',
+  },
+  bigOnlineBtnSub: {
+    color: '#451a03',
+    fontSize: 11,
+    fontWeight: '600',
+    marginTop: 1,
   },
 });
