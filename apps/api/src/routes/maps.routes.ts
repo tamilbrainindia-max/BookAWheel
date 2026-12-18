@@ -7,13 +7,14 @@ interface PlaceResult {
   displayName: string;
   lat: number;
   lng: number;
-  provider: 'google' | 'osm';
+  provider: 'ola' | 'google' | 'osm';
 }
 
 /**
- * Hybrid Address Search:
- * - Uses Google Places API automatically when GOOGLE_MAPS_API_KEY is configured in .env
- * - Falls back to 100% Free OpenStreetMap Nominatim when no key is set
+ * Hybrid Address Search (Priority order):
+ * 1. Ola Maps (when OLA_MAPS_API_KEY is set — 100k free calls/mo for India)
+ * 2. Google Places API (New) (when GOOGLE_MAPS_API_KEY is set & billing active)
+ * 3. Free OpenStreetMap Nominatim fallback
  */
 router.get('/search', async (req, res, next) => {
   try {
@@ -22,11 +23,75 @@ router.get('/search', async (req, res, next) => {
     const lng = req.query.lng ? Number(req.query.lng) : undefined;
 
     if (!q) {
-      res.json({ results: [], provider: env.GOOGLE_MAPS_API_KEY ? 'google' : 'osm' });
+      const provider = env.OLA_MAPS_API_KEY
+        ? 'ola'
+        : env.GOOGLE_MAPS_API_KEY
+          ? 'google'
+          : 'osm';
+      res.json({ results: [], provider });
       return;
     }
 
+    // 1. Ola Maps Autocomplete / Text Search (India-focused, 100k free/mo)
+    if (env.OLA_MAPS_API_KEY) {
+      try {
+        const olaParams = new URLSearchParams({
+          input: q,
+          api_key: env.OLA_MAPS_API_KEY,
+        });
+        if (lat !== undefined && lng !== undefined && !Number.isNaN(lat) && !Number.isNaN(lng)) {
+          olaParams.set('location', `${lat},${lng}`);
+        }
+        const olaRes = await fetch(
+          `https://api.olamaps.io/places/v1/autocomplete?${olaParams.toString()}`
+        );
+        if (olaRes.ok) {
+          const data = (await olaRes.json()) as {
+            predictions?: Array<{
+              description?: string;
+              geometry?: { location?: { lat: number; lng: number } };
+            }>;
+          };
+          const results: PlaceResult[] = (data.predictions || [])
+            .filter((p) => p.geometry?.location)
+            .slice(0, 5)
+            .map((p) => ({
+              displayName: p.description || q,
+              lat: p.geometry!.location!.lat,
+              lng: p.geometry!.location!.lng,
+              provider: 'ola',
+            }));
+          if (results.length > 0) {
+            res.json({ results, provider: 'ola' });
+            return;
+          }
+        }
+      } catch {
+        // Fall through to Google / OpenStreetMap
+      }
+    }
+
     // 1. Google Places API (New) Text Search (auto-activated when GOOGLE_MAPS_API_KEY is set)
+    if (env.OLA_MAPS_API_KEY) {
+      try {
+        const olaRes = await fetch(
+          `https://api.olamaps.io/places/v1/reverse-geocode?latlng=${lat},${lng}&api_key=${encodeURIComponent(env.OLA_MAPS_API_KEY)}`
+        );
+        if (olaRes.ok) {
+          const data = (await olaRes.json()) as {
+            results?: Array<{ formatted_address?: string }>;
+          };
+          const addr = data.results?.[0]?.formatted_address;
+          if (addr) {
+            res.json({ address: addr, provider: 'ola' });
+            return;
+          }
+        }
+      } catch {
+        // Fall through to Google / OpenStreetMap
+      }
+    }
+
     if (env.GOOGLE_MAPS_API_KEY) {
       try {
         const body: Record<string, unknown> = {
@@ -125,6 +190,26 @@ router.get('/reverse', async (req, res, next) => {
     if (Number.isNaN(lat) || Number.isNaN(lng)) {
       res.status(400).json({ error: 'Valid lat and lng are required' });
       return;
+    }
+
+    if (env.OLA_MAPS_API_KEY) {
+      try {
+        const olaRes = await fetch(
+          `https://api.olamaps.io/places/v1/reverse-geocode?latlng=${lat},${lng}&api_key=${encodeURIComponent(env.OLA_MAPS_API_KEY)}`
+        );
+        if (olaRes.ok) {
+          const data = (await olaRes.json()) as {
+            results?: Array<{ formatted_address?: string }>;
+          };
+          const addr = data.results?.[0]?.formatted_address;
+          if (addr) {
+            res.json({ address: addr, provider: 'ola' });
+            return;
+          }
+        }
+      } catch {
+        // Fall through to Google / OpenStreetMap
+      }
     }
 
     if (env.GOOGLE_MAPS_API_KEY) {
