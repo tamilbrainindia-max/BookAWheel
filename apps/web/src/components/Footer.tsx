@@ -56,11 +56,6 @@ export function Footer() {
                 Live Web Customer App
               </a>
             </li>
-            <li>
-              <a href={SITE.adminUrl} className="transition hover:text-amber-400">
-                Fleet Admin Panel
-              </a>
-            </li>
           </ul>
         </div>
 

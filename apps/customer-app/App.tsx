@@ -128,8 +128,8 @@ export default function App() {
   const [token, setToken] = useState<string | null>(null);
   const [authMode, setAuthMode] = useState<'login' | 'register'>('login');
   const [nameInput, setNameInput] = useState('');
-  const [phone, setPhone] = useState('9000000001');
-  const [pin, setPin] = useState('1234');
+  const [phone, setPhone] = useState('');
+  const [pin, setPin] = useState('');
   const [customerName, setCustomerName] = useState('');
 
   const [activeTab, setActiveTab] = useState<BottomTab>('PASSENGER');
@@ -356,6 +356,12 @@ export default function App() {
     const socket = io(API_BASE, { auth: { token } });
     socketRef.current = socket;
 
+    socket.on('connect', () => {
+      if (activeBooking?.id) {
+        socket.emit('booking:join', activeBooking.id);
+      }
+    });
+
     socket.on('booking:updated', (updated: any) => {
       setActiveBooking((prev: any) =>
         prev && prev.id === updated.id ? { ...prev, ...updated } : updated
@@ -375,6 +381,35 @@ export default function App() {
       socket.disconnect();
     };
   }, [token]);
+
+  // Reliable 4-second polling fallback so Customer screen NEVER gets stuck on SEARCHING/IN_PROGRESS
+  useEffect(() => {
+    if (!token || !activeBooking?.id) return;
+    if (['PAID', 'CANCELLED'].includes(activeBooking.status)) return;
+
+    const bookingId = activeBooking.id;
+    const poll = async () => {
+      try {
+        const res = await apiRequest<{ booking: any }>(`/api/v1/bookings/${bookingId}`, token);
+        if (res.booking) {
+          setActiveBooking((prev: any) =>
+            prev && prev.id === res.booking.id ? { ...prev, ...res.booking } : prev
+          );
+          if (['COMPLETED', 'PAID', 'CANCELLED'].includes(res.booking.status)) {
+            const histRes = await apiRequest<{ bookings: any[] }>('/api/v1/bookings', token).catch(
+              () => null
+            );
+            if (histRes?.bookings) setHistory(histRes.bookings);
+          }
+        }
+      } catch {
+        // Silent retry on next tick
+      }
+    };
+
+    const timer = setInterval(() => void poll(), 4000);
+    return () => clearInterval(timer);
+  }, [token, activeBooking?.id, activeBooking?.status]);
 
   const isCabSelected = String(selectedCat?.slug || '').toLowerCase() === 'car';
   const isHourlyMode = selectedCat?.bookingMode === 'HOURLY_SITE';
@@ -582,9 +617,13 @@ export default function App() {
           <View style={styles.logoMarkSm}>
             <Text style={styles.logoTextSm}>BW</Text>
           </View>
-          <View>
-            <Text style={styles.headerBrand}>BookAWheel</Text>
-            <Text style={styles.headerGreeting}>Hi, {customerName}</Text>
+          <View style={{ flex: 1, minWidth: 0 }}>
+            <Text style={styles.headerBrand} numberOfLines={1}>
+              BookAWheel
+            </Text>
+            <Text style={styles.headerGreeting} numberOfLines={1}>
+              Hi, {customerName}
+            </Text>
           </View>
         </View>
 
@@ -594,9 +633,9 @@ export default function App() {
             onPress={() => detectCurrentLocation(token)}
             disabled={locLoading}
           >
-            <Ionicons name="location" size={13} color="#34d399" />
-            <Text style={styles.gpsPillText}>
-              {locLoading ? 'Locating…' : getShortTown(pickupAddress)}
+            <Ionicons name="location" size={12} color="#34d399" />
+            <Text style={styles.gpsPillText} numberOfLines={1}>
+              {locLoading ? 'GPS…' : getShortTown(pickupAddress)}
             </Text>
           </TouchableOpacity>
 
@@ -1237,40 +1276,42 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingHorizontal: 16,
+    gap: 8,
+    paddingHorizontal: 12,
     paddingBottom: 12,
     borderBottomWidth: 1,
     borderBottomColor: '#0f172a',
   },
-  headerLeft: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  headerLeft: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 8 },
   logoMarkSm: {
-    width: 36,
-    height: 36,
+    width: 34,
+    height: 34,
     borderRadius: 10,
     backgroundColor: '#f59e0b',
     alignItems: 'center',
     justifyContent: 'center',
   },
-  logoTextSm: { color: '#020617', fontWeight: '900', fontSize: 15 },
-  headerBrand: { color: '#f8fafc', fontSize: 16, fontWeight: '800' },
-  headerGreeting: { color: '#94a3b8', fontSize: 12 },
-  headerRight: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  logoTextSm: { color: '#020617', fontWeight: '900', fontSize: 14 },
+  headerBrand: { color: '#f8fafc', fontSize: 15, fontWeight: '800' },
+  headerGreeting: { color: '#94a3b8', fontSize: 11 },
+  headerRight: { flexShrink: 0, flexDirection: 'row', alignItems: 'center', gap: 5 },
   gpsPill: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 4,
+    gap: 3,
+    maxWidth: 96,
     backgroundColor: '#064e3b55',
     borderWidth: 1,
     borderColor: '#10b98155',
-    paddingHorizontal: 9,
-    paddingVertical: 6,
+    paddingHorizontal: 7,
+    paddingVertical: 5,
     borderRadius: 999,
   },
-  gpsPillText: { color: '#6ee7b7', fontSize: 11, fontWeight: '700' },
+  gpsPillText: { color: '#6ee7b7', fontSize: 10, fontWeight: '700' },
   iconBtn: {
-    width: 34,
-    height: 34,
-    borderRadius: 10,
+    width: 32,
+    height: 32,
+    borderRadius: 9,
     backgroundColor: '#0f172a',
     borderWidth: 1,
     borderColor: '#1e293b',
@@ -1582,14 +1623,14 @@ const styles = StyleSheet.create({
   },
   liveTitle: { color: '#34d399', fontWeight: '800', fontSize: 13 },
 
-  // BOTTOM NAVIGATION BAR
+  // BOTTOM NAVIGATION BAR (CLEAR OF ANDROID 3-BUTTON SYSTEM NAV)
   bottomNav: {
     flexDirection: 'row',
     backgroundColor: '#0f172a',
     borderTopWidth: 1,
     borderTopColor: '#1e293b',
-    paddingTop: 8,
-    paddingBottom: Platform.OS === 'android' ? 14 : 18,
+    paddingTop: 10,
+    paddingBottom: Platform.OS === 'android' ? 52 : 20,
     paddingHorizontal: 8,
   },
   navItem: {

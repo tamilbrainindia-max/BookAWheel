@@ -165,10 +165,6 @@ export default function HomePage() {
             <a href={SITE.releasesUrl} className="text-amber-400 underline" target="_blank" rel="noopener noreferrer">
               GitHub Releases
             </a>
-            . Fleet administrators can open the{' '}
-            <a href={SITE.adminUrl} className="text-amber-400 underline">
-              Live Admin Panel
-            </a>
             .
           </p>
         </div>

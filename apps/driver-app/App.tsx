@@ -55,8 +55,8 @@ export default function App() {
   const [token, setToken] = useState<string | null>(null);
   const [authMode, setAuthMode] = useState<'login' | 'register'>('login');
   const [nameInput, setNameInput] = useState('');
-  const [phone, setPhone] = useState('9000000002');
-  const [pin, setPin] = useState('1234');
+  const [phone, setPhone] = useState('');
+  const [pin, setPin] = useState('');
 
   // Clean empty KYC inputs (no fake hardcoded defaults)
   const [licenseNo, setLicenseNo] = useState('');
@@ -503,7 +503,7 @@ export default function App() {
           <View style={styles.logoMarkSm}>
             <Text style={styles.logoTextSm}>BW</Text>
           </View>
-          <View style={{ maxWidth: 165 }}>
+          <View style={{ flex: 1, minWidth: 0 }}>
             <Text style={styles.headerBrand} numberOfLines={1}>
               {driverName}
             </Text>
@@ -523,6 +523,7 @@ export default function App() {
               onValueChange={toggleOnline}
               trackColor={{ false: '#334155', true: '#059669' }}
               thumbColor={isOnline ? '#34d399' : '#94a3b8'}
+              style={{ transform: [{ scaleX: 0.85 }, { scaleY: 0.85 }] }}
             />
           </View>
 
@@ -1017,41 +1018,42 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingHorizontal: 14,
+    gap: 8,
+    paddingHorizontal: 12,
     paddingBottom: 10,
     borderBottomWidth: 1,
     borderBottomColor: '#0f172a',
   },
-  headerLeft: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  headerLeft: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 8 },
   logoMarkSm: {
-    width: 36,
-    height: 36,
+    width: 34,
+    height: 34,
     borderRadius: 10,
     backgroundColor: '#f59e0b',
     alignItems: 'center',
     justifyContent: 'center',
   },
-  logoTextSm: { color: '#020617', fontWeight: '900', fontSize: 15 },
+  logoTextSm: { color: '#020617', fontWeight: '900', fontSize: 14 },
   headerBrand: { color: '#f8fafc', fontSize: 15, fontWeight: '800' },
   headerSub: { color: '#94a3b8', fontSize: 11 },
-  headerRight: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  headerRight: { flexShrink: 0, flexDirection: 'row', alignItems: 'center', gap: 5 },
   onlinePill: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 2,
+    gap: 0,
     backgroundColor: '#0f172a',
     borderWidth: 1,
     borderColor: '#1e293b',
     paddingLeft: 8,
-    paddingRight: 2,
+    paddingRight: 0,
     borderRadius: 999,
   },
   onlinePillActive: { borderColor: '#10b98166', backgroundColor: '#064e3b44' },
-  onlinePillText: { color: '#94a3b8', fontSize: 11, fontWeight: '800' },
+  onlinePillText: { color: '#94a3b8', fontSize: 10, fontWeight: '800' },
   iconBtn: {
-    width: 34,
-    height: 34,
-    borderRadius: 10,
+    width: 32,
+    height: 32,
+    borderRadius: 9,
     backgroundColor: '#0f172a',
     borderWidth: 1,
     borderColor: '#1e293b',
@@ -1213,8 +1215,8 @@ const styles = StyleSheet.create({
     backgroundColor: '#0f172a',
     borderTopWidth: 1,
     borderTopColor: '#1e293b',
-    paddingTop: 8,
-    paddingBottom: Platform.OS === 'android' ? 14 : 18,
+    paddingTop: 10,
+    paddingBottom: Platform.OS === 'android' ? 52 : 20,
     paddingHorizontal: 8,
   },
   navItem: {
