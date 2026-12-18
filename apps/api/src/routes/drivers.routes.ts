@@ -5,7 +5,6 @@ import multer from 'multer';
 import { z } from 'zod';
 import { SOCKET_EVENTS } from '@bookawheel/shared';
 import { pool } from '../config/db';
-import { getIO } from '../sockets';
 import { authenticate, requireRole } from '../middleware/auth';
 import {
   setDriverOfflineInRedis,
