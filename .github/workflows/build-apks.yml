@@ -17,6 +17,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: build-apks-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build-apk:
     name: Build ${{ matrix.label }} APK
@@ -48,6 +52,11 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
+
+      - name: Setup Gradle Cache
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: false
 
       - name: Install app dependencies
         working-directory: ${{ matrix.app_dir }}
