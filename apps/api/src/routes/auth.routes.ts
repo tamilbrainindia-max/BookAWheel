@@ -2,6 +2,7 @@ import { Router } from 'express';
 import bcrypt from 'bcryptjs';
 import { z } from 'zod';
 import { pool, withTransaction } from '../config/db';
+import { getIO } from '../sockets';
 import { authenticate, signToken } from '../middleware/auth';
 import { requestLoginOtp, verifyLoginOtp } from '../services/whatsappOtp.service';
 
@@ -48,6 +49,19 @@ router.post('/register', async (req, res, next) => {
       return created;
     });
 
+    if (user.role === 'DRIVER') {
+      try {
+        getIO().to('admin:fleet').emit('admin:new_driver', {
+          driverId: user.id,
+          name: user.name,
+          phone: user.phone,
+          createdAt: user.created_at,
+        });
+      } catch {
+        // Non-blocking if sockets not initialized
+      }
+    }
+
     const token = signToken({ userId: user.id, role: user.role, phone: user.phone });
     res.status(201).json({ token, user });
   } catch (err) {
@@ -71,6 +85,19 @@ router.post('/login', async (req, res, next) => {
     if (!user.is_active) {
       res.status(403).json({ error: 'Account is suspended. Contact support.' });
       return;
+    }
+
+    if (user.role === 'DRIVER') {
+      try {
+        getIO().to('admin:fleet').emit('admin:new_driver', {
+          driverId: user.id,
+          name: user.name,
+          phone: user.phone,
+          createdAt: user.created_at,
+        });
+      } catch {
+        // Non-blocking if sockets not initialized
+      }
     }
 
     const token = signToken({ userId: user.id, role: user.role, phone: user.phone });
@@ -185,6 +212,19 @@ router.post('/verify-otp', async (req, res, next) => {
     if (!user.is_active) {
       res.status(403).json({ error: 'Account is suspended. Contact support.' });
       return;
+    }
+
+    if (user.role === 'DRIVER') {
+      try {
+        getIO().to('admin:fleet').emit('admin:new_driver', {
+          driverId: user.id,
+          name: user.name,
+          phone: user.phone,
+          createdAt: user.created_at,
+        });
+      } catch {
+        // Non-blocking if sockets not initialized
+      }
     }
 
     const token = signToken({ userId: user.id, role: user.role, phone: user.phone });

@@ -2,6 +2,7 @@ import { FormEvent, useEffect, useState } from 'react';
 import { io } from 'socket.io-client';
 import {
   Activity,
+  Bell,
   Calendar,
   Car,
   CheckCircle2,
@@ -27,10 +28,18 @@ export function App() {
     return 'admin';
   });
   const [token, setAuthToken] = useState<string | null>(getToken());
-  const [phone, setPhone] = useState('9999999999');
-  const [pin, setPin] = useState('1234');
+  const [phone, setPhone] = useState('');
+  const [pin, setPin] = useState('');
   const [loginErr, setLoginErr] = useState('');
   const [tab, setTab] = useState<Tab>('overview');
+  const [adminAlerts, setAdminAlerts] = useState<
+    Array<{ id: string; title: string; body: string; time: string; read: boolean }>
+  >([]);
+  const [alertsOpen, setAlertsOpen] = useState(false);
+  const [liveToast, setLiveToast] = useState<{ title: string; body: string } | null>(null);
+  const [browserNotifState, setBrowserNotifState] = useState<string>(() =>
+    typeof Notification !== 'undefined' ? Notification.permission : 'unsupported'
+  );
 
   const [stats, setStats] = useState<any>(null);
   const [fleet, setFleet] = useState<FleetVehicle[]>([]);
@@ -80,6 +89,35 @@ export function App() {
     }
   }
 
+  function pushAdminAlert(title: string, body: string) {
+    const entry = {
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      title,
+      body,
+      time: new Date().toLocaleTimeString(),
+      read: false,
+    };
+    setAdminAlerts((prev) => [entry, ...prev].slice(0, 20));
+    setLiveToast({ title, body });
+    setTimeout(() => {
+      setLiveToast((curr) => (curr?.body === body ? null : curr));
+    }, 8000);
+
+    if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+      try {
+        new Notification(title, { body, icon: '/logo.png' });
+      } catch {
+        // Ignore browser notification errors
+      }
+    }
+  }
+
+  async function enableBrowserNotifications() {
+    if (typeof Notification === 'undefined') return;
+    const res = await Notification.requestPermission();
+    setBrowserNotifState(res);
+  }
+
   useEffect(() => {
     if (!token) return;
     void loadAll();
@@ -88,6 +126,23 @@ export function App() {
     socket.on('connect', () => {
       socket.emit('admin:join_fleet');
     });
+    socket.on('admin:new_driver', (payload: { name: string; phone: string }) => {
+      pushAdminAlert(
+        '🆕 New Driver Registered',
+        `${payload.name} (${payload.phone}) just signed up. Review in Drivers & KYC.`
+      );
+      void loadAll();
+    });
+    socket.on(
+      'admin:new_driver_kyc',
+      (payload: { name: string; phone: string; regNumber: string; model: string }) => {
+        pushAdminAlert(
+          '📋 Driver KYC Submitted',
+          `${payload.name} (${payload.phone}) submitted ${payload.model} • ${payload.regNumber} for approval.`
+        );
+        void loadAll();
+      }
+    );
     socket.on('admin:fleet_location', (loc: any) => {
       setFleet((prev) => {
         const idx = prev.findIndex((v) => v.driverId === loc.driverId);
@@ -309,7 +364,6 @@ export function App() {
           >
             Sign In
           </button>
-          <p className="mt-4 text-center text-xs text-slate-500">Demo Admin: 9999999999 / 1234</p>
         </form>
       </div>
     );
@@ -317,6 +371,33 @@ export function App() {
 
   return (
     <div className="flex min-h-screen bg-slate-950 text-slate-100">
+      {/* Floating Real-Time New Driver / KYC Toast Banner */}
+      {liveToast && (
+        <div className="fixed right-5 top-5 z-50 max-w-sm rounded-2xl border border-amber-500 bg-slate-900 p-4 shadow-2xl shadow-amber-500/20">
+          <div className="flex items-start justify-between gap-3">
+            <div>
+              <div className="text-sm font-extrabold text-amber-400">{liveToast.title}</div>
+              <p className="mt-1 text-xs text-slate-200">{liveToast.body}</p>
+            </div>
+            <button
+              onClick={() => setLiveToast(null)}
+              className="text-xs text-slate-400 hover:text-white"
+            >
+              ✕
+            </button>
+          </div>
+          <button
+            onClick={() => {
+              setTab('drivers');
+              setLiveToast(null);
+            }}
+            className="mt-3 w-full rounded-lg bg-amber-500 py-1.5 text-xs font-bold text-slate-950 hover:bg-amber-400"
+          >
+            Review in Drivers &amp; KYC →
+          </button>
+        </div>
+      )}
+
       {/* Sidebar */}
       <aside className="flex w-60 flex-col border-r border-slate-800 bg-slate-900 p-4">
         <div className="mb-8 flex items-center gap-2.5 px-2">
@@ -328,6 +409,62 @@ export function App() {
             <div className="text-[11px] text-slate-400">Zero-Cost Fleet Ops</div>
           </div>
         </div>
+
+        <div className="mb-4 flex items-center justify-between gap-2 px-1">
+          <button
+            onClick={() => {
+              setAlertsOpen((v) => !v);
+              setAdminAlerts((prev) => prev.map((a) => ({ ...a, read: true })));
+            }}
+            className="relative flex flex-1 items-center justify-center gap-2 rounded-lg border border-slate-700 bg-slate-800/80 px-2.5 py-2 text-xs font-semibold text-slate-200 hover:border-amber-500/60"
+          >
+            <Bell className="h-4 w-4 text-amber-400" />
+            <span>Alerts</span>
+            {adminAlerts.filter((a) => !a.read).length > 0 && (
+              <span className="rounded-full bg-rose-500 px-1.5 py-0.5 text-[10px] font-bold text-white">
+                {adminAlerts.filter((a) => !a.read).length}
+              </span>
+            )}
+          </button>
+          {browserNotifState === 'default' && (
+            <button
+              onClick={enableBrowserNotifications}
+              title="Enable desktop browser pop-up notifications"
+              className="rounded-lg bg-amber-500/20 px-2.5 py-2 text-[11px] font-bold text-amber-300 hover:bg-amber-500/30"
+            >
+              Enable
+            </button>
+          )}
+        </div>
+
+        {alertsOpen && (
+          <div className="mb-4 max-h-56 overflow-y-auto rounded-xl border border-slate-700 bg-slate-950 p-2.5 text-xs">
+            <div className="mb-2 flex items-center justify-between font-bold text-slate-300">
+              <span>Live Driver Alerts</span>
+              <button onClick={() => setAdminAlerts([])} className="text-[10px] text-slate-400 hover:text-white">
+                Clear
+              </button>
+            </div>
+            {adminAlerts.length === 0 ? (
+              <p className="text-slate-500">No new driver alerts yet.</p>
+            ) : (
+              adminAlerts.map((a) => (
+                <button
+                  key={a.id}
+                  onClick={() => {
+                    setTab('drivers');
+                    setAlertsOpen(false);
+                  }}
+                  className="mb-2 block w-full rounded-lg border border-slate-800 bg-slate-900 p-2 text-left hover:border-amber-500/50"
+                >
+                  <div className="font-bold text-amber-300">{a.title}</div>
+                  <div className="mt-0.5 text-slate-300">{a.body}</div>
+                  <div className="mt-1 text-[10px] text-slate-500">{a.time} • Click to review →</div>
+                </button>
+              ))
+            )}
+          </div>
+        )}
 
         <nav className="flex-1 space-y-1">
           {[
@@ -350,7 +487,13 @@ export function App() {
                 }`}
               >
                 <Icon className="h-4 w-4" />
-                {item.label}
+                <span className="flex-1 text-left">{item.label}</span>
+                {item.id === 'drivers' &&
+                  drivers.filter((d) => d.kycStatus === 'PENDING').length > 0 && (
+                    <span className="rounded-full bg-amber-500 px-1.5 py-0.5 text-[10px] font-black text-slate-950">
+                      {drivers.filter((d) => d.kycStatus === 'PENDING').length}
+                    </span>
+                  )}
               </button>
             );
           })}

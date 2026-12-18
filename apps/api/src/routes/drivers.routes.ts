@@ -5,6 +5,7 @@ import multer from 'multer';
 import { z } from 'zod';
 import { SOCKET_EVENTS } from '@bookawheel/shared';
 import { pool } from '../config/db';
+import { getIO } from '../sockets';
 import { authenticate, requireRole } from '../middleware/auth';
 import {
   setDriverOfflineInRedis,
@@ -83,6 +84,20 @@ router.post('/kyc', authenticate, requireRole('DRIVER'), async (req, res, next) 
         body.insuranceDocUrl ?? null,
       ]
     );
+
+    try {
+      const uRes = await pool.query('SELECT name, phone FROM users WHERE id = $1', [driverId]);
+      getIO().to('admin:fleet').emit('admin:new_driver_kyc', {
+        driverId,
+        name: uRes.rows[0]?.name || 'Driver',
+        phone: uRes.rows[0]?.phone || '',
+        regNumber: body.regNumber.toUpperCase(),
+        model: body.model,
+        submittedAt: new Date().toISOString(),
+      });
+    } catch {
+      // Non-blocking
+    }
 
     res.status(201).json({ message: 'KYC submitted for admin approval', vehicle: vehicleRes.rows[0] });
   } catch (err) {
