@@ -29,7 +29,7 @@ jobs:
           - app_dir: apps/customer-app
             label: Customer
             apk_name: BookAWheel-Customer.apk
-            node_version: "20"
+            node_version: "22"
           - app_dir: apps/driver-app
             label: Driver
             apk_name: BookAWheel-Driver.apk
