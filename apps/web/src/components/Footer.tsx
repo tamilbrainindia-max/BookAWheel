@@ -7,9 +7,13 @@ export function Footer() {
       <div className="mx-auto grid max-w-6xl gap-10 px-4 py-14 sm:px-6 md:grid-cols-4">
         <div>
           <div className="flex items-center gap-2.5 text-slate-50">
-            <span className="grid h-9 w-9 place-items-center rounded-lg bg-amber-500 text-sm font-black text-slate-950">
-              BW
-            </span>
+            <img
+              src="/logo.png"
+              alt="BookAWheel Logo"
+              width={36}
+              height={36}
+              className="h-9 w-9 rounded-lg border border-amber-500/30 object-cover"
+            />
             <span className="text-base font-extrabold">{SITE.legalName}</span>
           </div>
           <p className="mt-3 text-sm leading-relaxed">

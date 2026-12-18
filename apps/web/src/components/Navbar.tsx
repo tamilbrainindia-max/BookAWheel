@@ -10,9 +10,13 @@ export function Navbar() {
         className="mx-auto flex max-w-6xl items-center justify-between gap-4 px-4 py-3.5 sm:px-6"
       >
         <Link href="/" className="flex items-center gap-2.5 text-slate-50 no-underline">
-          <span className="grid h-10 w-10 place-items-center rounded-xl bg-amber-500 text-base font-black text-slate-950 shadow-lg shadow-amber-500/20">
-            BW
-          </span>
+          <img
+            src="/logo.png"
+            alt="BookAWheel Logo"
+            width={40}
+            height={40}
+            className="h-10 w-10 rounded-xl border border-amber-500/30 object-cover shadow-lg shadow-amber-500/15"
+          />
           <span className="text-lg font-extrabold tracking-tight">{SITE.legalName}</span>
         </Link>
 
