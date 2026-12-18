@@ -73,6 +73,25 @@ export function App() {
     Record<string, { billingModel: 'COMMISSION' | 'SUBSCRIPTION'; creditLimit: string; days: string }>
   >({});
   const [statusMsg, setStatusMsg] = useState('');
+  const [driverModalOpen, setDriverModalOpen] = useState(false);
+  const [driverModalLoading, setDriverModalLoading] = useState(false);
+  const [driverModalSaving, setDriverModalSaving] = useState(false);
+  const [selectedDriverDetail, setSelectedDriverDetail] = useState<any>(null);
+  const [selectedDriverHistory, setSelectedDriverHistory] = useState<any[]>([]);
+  const [driverEditForm, setDriverEditForm] = useState({
+    name: '',
+    phone: '',
+    licenseNo: '',
+    isActive: true,
+    isActingDriver: false,
+    transmissionSkills: 'Both',
+    kycStatus: 'PENDING' as 'PENDING' | 'APPROVED' | 'REJECTED',
+    billingModel: 'COMMISSION' as 'COMMISSION' | 'SUBSCRIPTION',
+    creditLimit: '500',
+    regNumber: '',
+    vehicleModel: '',
+    categoryId: '',
+  });
 
   async function loadAll() {
     try {
@@ -211,6 +230,68 @@ export function App() {
         days: '7',
       }
     );
+  }
+
+  async function openDriverDetail(driverId: string) {
+    setDriverModalOpen(true);
+    setDriverModalLoading(true);
+    setSelectedDriverDetail(null);
+    setSelectedDriverHistory([]);
+    try {
+      const res = await apiFetch<{ driver: any; history: any[] }>(`/api/v1/admin/drivers/${driverId}`);
+      setSelectedDriverDetail(res.driver);
+      setSelectedDriverHistory(res.history || []);
+      setDriverEditForm({
+        name: res.driver.name || '',
+        phone: res.driver.phone || '',
+        licenseNo: res.driver.licenseNo || '',
+        isActive: Boolean(res.driver.isActive),
+        isActingDriver: Boolean(res.driver.isActingDriver),
+        transmissionSkills: res.driver.transmissionSkills || 'Both',
+        kycStatus: res.driver.kycStatus || 'PENDING',
+        billingModel: res.driver.billingModel || 'COMMISSION',
+        creditLimit: String(res.driver.creditLimit ?? 500),
+        regNumber: res.driver.regNumber || '',
+        vehicleModel: res.driver.vehicleModel || '',
+        categoryId: res.driver.categoryId || '',
+      });
+    } catch (err) {
+      setStatusMsg((err as Error).message);
+      setDriverModalOpen(false);
+    } finally {
+      setDriverModalLoading(false);
+    }
+  }
+
+  async function saveDriverEdits(e: FormEvent) {
+    e.preventDefault();
+    if (!selectedDriverDetail) return;
+    setDriverModalSaving(true);
+    try {
+      await apiFetch(`/api/v1/admin/drivers/${selectedDriverDetail.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          name: driverEditForm.name.trim(),
+          phone: driverEditForm.phone.trim(),
+          licenseNo: driverEditForm.licenseNo.trim(),
+          isActive: driverEditForm.isActive,
+          isActingDriver: driverEditForm.isActingDriver,
+          transmissionSkills: driverEditForm.transmissionSkills,
+          kycStatus: driverEditForm.kycStatus,
+          billingModel: driverEditForm.billingModel,
+          creditLimit: Number(driverEditForm.creditLimit) || 0,
+          ...(driverEditForm.regNumber.trim() ? { regNumber: driverEditForm.regNumber.trim() } : {}),
+          ...(driverEditForm.vehicleModel.trim() ? { vehicleModel: driverEditForm.vehicleModel.trim() } : {}),
+          ...(driverEditForm.categoryId ? { categoryId: driverEditForm.categoryId } : {}),
+        }),
+      });
+      setStatusMsg(`Updated driver ${driverEditForm.name}`);
+      await Promise.all([loadAll(), openDriverDetail(selectedDriverDetail.id)]);
+    } catch (err) {
+      setStatusMsg((err as Error).message);
+    } finally {
+      setDriverModalSaving(false);
+    }
   }
 
   async function updateKyc(driver: any, status: 'APPROVED' | 'REJECTED') {
@@ -847,7 +928,13 @@ export function App() {
                           )}
                         </div>
                       </td>
-                      <td className="flex gap-2 p-3">
+                      <td className="flex flex-wrap gap-2 p-3">
+                        <button
+                          onClick={() => void openDriverDetail(d.id)}
+                          className="flex items-center gap-1 rounded bg-sky-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-sky-500"
+                        >
+                          View / Edit &amp; History
+                        </button>
                         <button
                           onClick={() => void updateKyc(d, 'APPROVED')}
                           className="flex items-center gap-1 rounded bg-emerald-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-emerald-500"
@@ -1208,6 +1295,325 @@ export function App() {
           </div>
         )}
       </main>
+
+      {/* VIEW / EDIT DRIVER, PRESIGNED S3 KYC DOCS & COMPLETE TRIP HISTORY MODAL */}
+      {driverModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/85 p-4">
+          <div className="max-h-[92vh] w-full max-w-5xl overflow-y-auto rounded-2xl border border-slate-700 bg-slate-900 p-6 shadow-2xl">
+            <div className="mb-5 flex items-center justify-between border-b border-slate-800 pb-4">
+              <div>
+                <h3 className="text-lg font-bold text-white">
+                  {selectedDriverDetail
+                    ? `${selectedDriverDetail.name} (${selectedDriverDetail.phone})`
+                    : 'Loading Driver Profile…'}
+                </h3>
+                {selectedDriverDetail && (
+                  <p className="mt-0.5 text-xs text-slate-400">
+                    Rating: ★ {Number(selectedDriverDetail.ratingAvg ?? 5).toFixed(2)} • Total Trips:{' '}
+                    {selectedDriverDetail.totalTrips ?? 0} •{' '}
+                    {selectedDriverDetail.isActingDriver ? 'Acting Driver (No Vehicle)' : 'Vehicle Owner / Driver'}
+                  </p>
+                )}
+              </div>
+              <button
+                onClick={() => setDriverModalOpen(false)}
+                className="rounded-lg border border-slate-700 px-3 py-1.5 text-xs font-semibold text-slate-300 hover:bg-slate-800"
+              >
+                ✕ Close
+              </button>
+            </div>
+
+            {driverModalLoading ? (
+              <div className="py-12 text-center text-sm text-slate-400">
+                Loading presigned S3 KYC documents &amp; trip history…
+              </div>
+            ) : (
+              selectedDriverDetail && (
+                <div className="space-y-6">
+                  {/* SECTION 1: PRIVATE S3 KYC PHOTOS (LIVE SELFIE, LICENSE, RC BOOK) */}
+                  <div>
+                    <h4 className="mb-2.5 text-xs font-bold uppercase tracking-wider text-amber-400">
+                      Private AWS S3 KYC Verification Photos (15-min Presigned URLs)
+                    </h4>
+                    <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                      {[
+                        { label: 'Live Selfie', url: selectedDriverDetail.selfieUrl },
+                        { label: 'Driving License', url: selectedDriverDetail.licenseDocUrl },
+                        {
+                          label: selectedDriverDetail.isActingDriver
+                            ? 'RC Book (Not Required — Acting Driver)'
+                            : 'Vehicle RC Book',
+                          url: selectedDriverDetail.rcDocUrl,
+                        },
+                      ].map((doc) => (
+                        <div
+                          key={doc.label}
+                          className="rounded-xl border border-slate-800 bg-slate-950 p-3"
+                        >
+                          <div className="mb-2 text-xs font-semibold text-slate-300">{doc.label}</div>
+                          {doc.url ? (
+                            <a href={doc.url} target="_blank" rel="noreferrer" className="block">
+                              <img
+                                src={doc.url}
+                                alt={doc.label}
+                                className="h-44 w-full rounded-lg border border-slate-800 object-cover transition hover:opacity-90"
+                              />
+                              <div className="mt-1.5 text-center text-[11px] font-semibold text-sky-400">
+                                Click to view full resolution ↗
+                              </div>
+                            </a>
+                          ) : (
+                            <div className="flex h-44 items-center justify-center rounded-lg border border-dashed border-slate-800 text-xs text-slate-500">
+                              Not uploaded yet
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* SECTION 2: EDIT DRIVER & VEHICLE DETAILS */}
+                  <form
+                    onSubmit={saveDriverEdits}
+                    className="rounded-xl border border-slate-800 bg-slate-950 p-4"
+                  >
+                    <h4 className="mb-3 text-xs font-bold uppercase tracking-wider text-sky-400">
+                      Edit Driver &amp; Vehicle Profile
+                    </h4>
+                    <div className="grid grid-cols-1 gap-3 text-xs sm:grid-cols-3">
+                      <label className="block">
+                        <span className="text-slate-400">Full Name</span>
+                        <input
+                          value={driverEditForm.name}
+                          onChange={(e) => setDriverEditForm({ ...driverEditForm, name: e.target.value })}
+                          className="mt-1 w-full rounded border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-white"
+                        />
+                      </label>
+                      <label className="block">
+                        <span className="text-slate-400">Mobile Phone</span>
+                        <input
+                          value={driverEditForm.phone}
+                          onChange={(e) => setDriverEditForm({ ...driverEditForm, phone: e.target.value })}
+                          className="mt-1 w-full rounded border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-white"
+                        />
+                      </label>
+                      <label className="block">
+                        <span className="text-slate-400">Driving License No</span>
+                        <input
+                          value={driverEditForm.licenseNo}
+                          onChange={(e) =>
+                            setDriverEditForm({ ...driverEditForm, licenseNo: e.target.value })
+                          }
+                          className="mt-1 w-full rounded border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-white"
+                        />
+                      </label>
+
+                      <label className="block">
+                        <span className="text-slate-400">KYC Status</span>
+                        <select
+                          value={driverEditForm.kycStatus}
+                          onChange={(e) =>
+                            setDriverEditForm({
+                              ...driverEditForm,
+                              kycStatus: e.target.value as 'PENDING' | 'APPROVED' | 'REJECTED',
+                            })
+                          }
+                          className="mt-1 w-full rounded border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-white"
+                        >
+                          <option value="PENDING">PENDING</option>
+                          <option value="APPROVED">APPROVED</option>
+                          <option value="REJECTED">REJECTED</option>
+                        </select>
+                      </label>
+
+                      <label className="block">
+                        <span className="text-slate-400">Billing Model</span>
+                        <select
+                          value={driverEditForm.billingModel}
+                          onChange={(e) =>
+                            setDriverEditForm({
+                              ...driverEditForm,
+                              billingModel: e.target.value as 'COMMISSION' | 'SUBSCRIPTION',
+                            })
+                          }
+                          className="mt-1 w-full rounded border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-white"
+                        >
+                          <option value="COMMISSION">COMMISSION</option>
+                          <option value="SUBSCRIPTION">SUBSCRIPTION</option>
+                        </select>
+                      </label>
+
+                      <label className="block">
+                        <span className="text-slate-400">Credit Limit (₹)</span>
+                        <input
+                          type="number"
+                          value={driverEditForm.creditLimit}
+                          onChange={(e) =>
+                            setDriverEditForm({ ...driverEditForm, creditLimit: e.target.value })
+                          }
+                          className="mt-1 w-full rounded border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-white"
+                        />
+                      </label>
+
+                      <label className="block">
+                        <span className="text-slate-400">Vehicle Category</span>
+                        <select
+                          value={driverEditForm.categoryId}
+                          onChange={(e) =>
+                            setDriverEditForm({ ...driverEditForm, categoryId: e.target.value })
+                          }
+                          className="mt-1 w-full rounded border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-white"
+                        >
+                          <option value="">-- Select Category --</option>
+                          {categories.map((c) => (
+                            <option key={c.id} value={c.id}>
+                              {c.name}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+
+                      <label className="block">
+                        <span className="text-slate-400">Vehicle Reg No</span>
+                        <input
+                          value={driverEditForm.regNumber}
+                          onChange={(e) =>
+                            setDriverEditForm({ ...driverEditForm, regNumber: e.target.value })
+                          }
+                          className="mt-1 w-full rounded border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-white"
+                        />
+                      </label>
+
+                      <label className="block">
+                        <span className="text-slate-400">Vehicle Model / Transmission</span>
+                        <input
+                          value={driverEditForm.vehicleModel}
+                          onChange={(e) =>
+                            setDriverEditForm({ ...driverEditForm, vehicleModel: e.target.value })
+                          }
+                          className="mt-1 w-full rounded border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-white"
+                        />
+                      </label>
+                    </div>
+
+                    <div className="mt-4 flex flex-wrap items-center justify-between gap-4">
+                      <div className="flex flex-wrap items-center gap-4 text-xs">
+                        <label className="flex items-center gap-2 text-slate-300">
+                          <input
+                            type="checkbox"
+                            checked={driverEditForm.isActive}
+                            onChange={(e) =>
+                              setDriverEditForm({ ...driverEditForm, isActive: e.target.checked })
+                            }
+                          />
+                          Account Active (Uncheck to Suspend)
+                        </label>
+                        <label className="flex items-center gap-2 text-slate-300">
+                          <input
+                            type="checkbox"
+                            checked={driverEditForm.isActingDriver}
+                            onChange={(e) =>
+                              setDriverEditForm({
+                                ...driverEditForm,
+                                isActingDriver: e.target.checked,
+                              })
+                            }
+                          />
+                          Acting Driver (No Vehicle)
+                        </label>
+                      </div>
+
+                      <button
+                        type="submit"
+                        disabled={driverModalSaving}
+                        className="rounded-lg bg-amber-500 px-5 py-2 text-xs font-bold text-slate-950 hover:bg-amber-400 disabled:opacity-50"
+                      >
+                        {driverModalSaving ? 'Saving Changes…' : 'Save Driver Changes'}
+                      </button>
+                    </div>
+                  </form>
+
+                  {/* SECTION 3: DRIVER COMPLETE TRIP & EARNINGS HISTORY */}
+                  <div>
+                    <h4 className="mb-2.5 text-xs font-bold uppercase tracking-wider text-emerald-400">
+                      Driver Trip &amp; Earnings History ({selectedDriverHistory.length})
+                    </h4>
+                    <div className="overflow-x-auto rounded-xl border border-slate-800 bg-slate-950">
+                      <table className="w-full text-left text-xs">
+                        <thead className="border-b border-slate-800 uppercase text-slate-400">
+                          <tr>
+                            <th className="p-2.5">Date</th>
+                            <th className="p-2.5">Customer &amp; Route</th>
+                            <th className="p-2.5">Status</th>
+                            <th className="p-2.5">Fare / Earning</th>
+                            <th className="p-2.5">Customer Rating</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-800">
+                          {selectedDriverHistory.map((h) => (
+                            <tr key={h.id}>
+                              <td className="p-2.5 text-slate-400">
+                                {new Date(h.createdAt).toLocaleString()}
+                              </td>
+                              <td className="max-w-xs p-2.5">
+                                <div className="font-semibold text-white">
+                                  {h.customerName} ({h.customerPhone}) • {h.categoryName}
+                                </div>
+                                <div className="truncate text-slate-300">From: {h.pickupAddress}</div>
+                                {h.dropAddress && (
+                                  <div className="truncate text-slate-400">To: {h.dropAddress}</div>
+                                )}
+                              </td>
+                              <td className="p-2.5">
+                                <span className="rounded bg-slate-800 px-2 py-0.5 font-semibold text-amber-300">
+                                  {h.status}
+                                </span>
+                              </td>
+                              <td className="p-2.5">
+                                <div className="font-bold text-emerald-400">
+                                  ₹{h.finalFare ?? h.estimatedFare}
+                                </div>
+                                {h.driverEarning !== null && h.driverEarning !== undefined && (
+                                  <div className="text-[10px] text-slate-400">
+                                    Net ₹{h.driverEarning} • Comm ₹{h.commissionAmount ?? 0}
+                                  </div>
+                                )}
+                              </td>
+                              <td className="p-2.5">
+                                {h.ratingScore ? (
+                                  <div>
+                                    <span className="font-bold text-amber-400">
+                                      ★ {h.ratingScore}/5
+                                    </span>
+                                    {h.ratingComment && (
+                                      <div className="text-[10px] text-slate-400">
+                                        {h.ratingComment}
+                                      </div>
+                                    )}
+                                  </div>
+                                ) : (
+                                  <span className="text-slate-500">Not rated</span>
+                                )}
+                              </td>
+                            </tr>
+                          ))}
+                          {selectedDriverHistory.length === 0 && (
+                            <tr>
+                              <td colSpan={5} className="p-6 text-center text-slate-500">
+                                No trips completed by this driver yet.
+                              </td>
+                            </tr>
+                          )}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                </div>
+              )
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

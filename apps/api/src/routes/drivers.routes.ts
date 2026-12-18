@@ -1,5 +1,3 @@
-import fs from 'fs';
-import path from 'path';
 import { Router } from 'express';
 import multer from 'multer';
 import { z } from 'zod';
@@ -11,45 +9,61 @@ import {
   setDriverOnlineInRedis,
   updateDriverLocation,
 } from '../services/tracking.service';
+import { uploadKycImageToS3 } from '../services/s3.service';
 import { getIO } from '../sockets';
 
 const router = Router();
 
-// 100% Free local upload storage (easily swappable to Cloudflare R2 later)
-const uploadDir = path.join(process.cwd(), 'uploads');
-fs.mkdirSync(uploadDir, { recursive: true });
-
-const storage = multer.diskStorage({
-  destination: (_req, _file, cb) => cb(null, uploadDir),
-  filename: (_req, file, cb) => {
-    const ext = path.extname(file.originalname) || '.jpg';
-    cb(null, `${Date.now()}-${Math.round(Math.random() * 1e6)}${ext}`);
+const ALLOWED_MIMES = new Set(['image/jpeg', 'image/jpg', 'image/png', 'image/webp']);
+const upload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 5 * 1024 * 1024 },
+  fileFilter: (_req, file, cb) => {
+    if (ALLOWED_MIMES.has(file.mimetype.toLowerCase())) cb(null, true);
+    else cb(new Error('Only JPEG, PNG, or WebP images are allowed'));
   },
 });
-const upload = multer({ storage, limits: { fileSize: 5 * 1024 * 1024 } });
 
-// Upload KYC document (License / RC / Insurance)
+// Upload KYC document or Selfie directly to private S3 bucket (bookawheel-kyc-038740786516)
 router.post(
   '/upload-doc',
   authenticate,
   requireRole('DRIVER'),
   upload.single('file'),
-  (req, res) => {
-    if (!req.file) {
-      res.status(400).json({ error: 'No file uploaded' });
-      return;
+  async (req, res, next) => {
+    try {
+      if (!req.file) {
+        res.status(400).json({ error: 'No image file uploaded' });
+        return;
+      }
+      const rawType = String(req.body?.docType || req.query?.docType || 'license').toLowerCase();
+      const docType = (['selfie', 'license', 'rc', 'insurance'].includes(rawType)
+        ? rawType
+        : 'license') as 'selfie' | 'license' | 'rc' | 'insurance';
+
+      const { s3Uri, previewUrl } = await uploadKycImageToS3(
+        req.user!.userId,
+        docType,
+        req.file.buffer,
+        req.file.mimetype
+      );
+      res.json({ url: s3Uri, previewUrl, docType });
+    } catch (err) {
+      next(err);
     }
-    res.json({ url: `/uploads/${req.file.filename}` });
   }
 );
 
-// Submit KYC & Register Vehicle
-const vehicleSchema = z.object({
+// Submit KYC & Register Vehicle (supports both Vehicle Owner+Driver and Acting Driver without vehicle)
+const kycSchema = z.object({
+  isActingDriver: z.boolean().optional().default(false),
   licenseNo: z.string().min(4),
-  licenseDocUrl: z.string().optional(),
-  categoryId: z.string().uuid(),
-  regNumber: z.string().min(4),
-  model: z.string().min(2),
+  selfieUrl: z.string().min(5, 'Driver selfie is required'),
+  licenseDocUrl: z.string().min(5, 'Driving license photo is required'),
+  transmissionSkills: z.string().max(40).optional(),
+  categoryId: z.string().uuid().optional(),
+  regNumber: z.string().optional(),
+  model: z.string().optional(),
   capacity: z.string().optional(),
   rcDocUrl: z.string().optional(),
   insuranceDocUrl: z.string().optional(),
@@ -57,48 +71,102 @@ const vehicleSchema = z.object({
 
 router.post('/kyc', authenticate, requireRole('DRIVER'), async (req, res, next) => {
   try {
-    const body = vehicleSchema.parse(req.body);
+    const body = kycSchema.parse(req.body);
     const driverId = req.user!.userId;
+
+    if (!body.isActingDriver) {
+      if (!body.categoryId || !body.regNumber || body.regNumber.trim().length < 4 || !body.model) {
+        res.status(400).json({
+          error: 'Vehicle category, registration number, and model are required for vehicle drivers.',
+        });
+        return;
+      }
+      if (!body.rcDocUrl) {
+        res.status(400).json({ error: 'RC Book photo upload is required for vehicle drivers.' });
+        return;
+      }
+    }
 
     await pool.query(
       `UPDATE driver_profiles
-       SET license_no = $2, license_doc_url = COALESCE($3, license_doc_url), kyc_status = 'PENDING', updated_at = NOW()
+       SET license_no = $2,
+           license_doc_url = COALESCE($3, license_doc_url),
+           selfie_url = COALESCE($4, selfie_url),
+           is_acting_driver = $5,
+           transmission_skills = COALESCE($6, transmission_skills),
+           kyc_status = 'PENDING',
+           updated_at = NOW()
        WHERE user_id = $1`,
-      [driverId, body.licenseNo, body.licenseDocUrl ?? null]
+      [
+        driverId,
+        body.licenseNo.trim(),
+        body.licenseDocUrl,
+        body.selfieUrl,
+        body.isActingDriver,
+        body.transmissionSkills ?? null,
+      ]
     );
+
+    const uRes = await pool.query('SELECT name, phone FROM users WHERE id = $1', [driverId]);
+    const userName = uRes.rows[0]?.name || 'Driver';
+    const userPhone = uRes.rows[0]?.phone || '';
+
+    let resolvedCategoryId = body.categoryId;
+    let resolvedReg = (body.regNumber || '').trim().toUpperCase();
+    let resolvedModel = (body.model || '').trim();
+
+    if (body.isActingDriver) {
+      const actCat = await pool.query(
+        `SELECT id FROM vehicle_categories WHERE slug = 'acting-driver' LIMIT 1`
+      );
+      if (!actCat.rows[0]) {
+        res.status(500).json({ error: 'Acting Driver category is not configured yet' });
+        return;
+      }
+      resolvedCategoryId = actCat.rows[0].id;
+      resolvedReg = `ACTING-${userPhone.slice(-4) || driverId.slice(0, 4).toUpperCase()}`;
+      resolvedModel = `Acting Driver (${body.transmissionSkills || 'Manual & Automatic'})`;
+    }
 
     const vehicleRes = await pool.query(
       `INSERT INTO vehicles (driver_id, category_id, reg_number, model, capacity, rc_doc_url, insurance_doc_url)
        VALUES ($1, $2, $3, $4, $5, $6, $7)
        ON CONFLICT (reg_number) DO UPDATE
-       SET model = EXCLUDED.model, capacity = EXCLUDED.capacity, category_id = EXCLUDED.category_id
+       SET model = EXCLUDED.model,
+           capacity = EXCLUDED.capacity,
+           category_id = EXCLUDED.category_id,
+           rc_doc_url = COALESCE(EXCLUDED.rc_doc_url, vehicles.rc_doc_url),
+           insurance_doc_url = COALESCE(EXCLUDED.insurance_doc_url, vehicles.insurance_doc_url)
        RETURNING *`,
       [
         driverId,
-        body.categoryId,
-        body.regNumber.toUpperCase(),
-        body.model,
-        body.capacity ?? null,
+        resolvedCategoryId,
+        resolvedReg,
+        resolvedModel,
+        body.capacity ?? (body.isActingDriver ? body.transmissionSkills || 'All Cars' : null),
         body.rcDocUrl ?? null,
         body.insuranceDocUrl ?? null,
       ]
     );
 
     try {
-      const uRes = await pool.query('SELECT name, phone FROM users WHERE id = $1', [driverId]);
       getIO().to('admin:fleet').emit('admin:new_driver_kyc', {
         driverId,
-        name: uRes.rows[0]?.name || 'Driver',
-        phone: uRes.rows[0]?.phone || '',
-        regNumber: body.regNumber.toUpperCase(),
-        model: body.model,
+        name: userName,
+        phone: userPhone,
+        isActingDriver: body.isActingDriver,
+        regNumber: resolvedReg,
+        model: resolvedModel,
         submittedAt: new Date().toISOString(),
       });
     } catch {
       // Non-blocking
     }
 
-    res.status(201).json({ message: 'KYC submitted for admin approval', vehicle: vehicleRes.rows[0] });
+    res.status(201).json({
+      message: 'KYC & documents uploaded to S3 for admin approval',
+      vehicle: vehicleRes.rows[0],
+    });
   } catch (err) {
     next(err);
   }

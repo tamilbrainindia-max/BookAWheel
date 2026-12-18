@@ -22,7 +22,8 @@
         "POST_NOTIFICATIONS",
         "VIBRATE",
         "USE_BIOMETRIC",
-        "USE_FINGERPRINT"
+        "USE_FINGERPRINT",
+        "CAMERA"
       ]
     },
     "ios": {
@@ -50,6 +51,13 @@
         "expo-local-authentication",
         {
           "faceIDPermission": "Allow BookAWheel Driver to unlock your saved session with biometrics."
+        }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "cameraPermission": "Allow BookAWheel Driver to take a live selfie and photograph your Driving License and RC Book for KYC verification.",
+          "photosPermission": "Allow BookAWheel Driver to upload your Driving License and RC Book photos for KYC verification."
         }
       ]
     ]

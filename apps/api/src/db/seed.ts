@@ -96,6 +96,24 @@ async function seed() {
       icon: 'van',
       description: 'Group travel, temple tours & wedding trips',
     },
+    {
+      slug: 'acting-driver',
+      name: 'Acting Driver',
+      vehicle_group: 'PASSENGER',
+      capacity_label: 'Your Own Vehicle',
+      sort_order: 6,
+      booking_mode: 'HOURLY_SITE',
+      base_fare: 0,
+      per_km_rate: 0,
+      per_min_rate: 0,
+      per_hour_rate: 250,
+      min_hours: 2,
+      mobilization_fee: 100,
+      commission_pct: 10,
+      search_radius_km: 20,
+      icon: 'acting-driver',
+      description: 'Hire a verified acting driver to drive your own car or van',
+    },
 
     // NON-PASSENGER VEHICLES (GOODS, LOAD & HEAVY MACHINERY)
     {

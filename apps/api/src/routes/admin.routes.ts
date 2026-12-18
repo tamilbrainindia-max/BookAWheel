@@ -3,6 +3,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { pool } from '../config/db';
 import { authenticate, requireRole } from '../middleware/auth';
+import { signKycUrl } from '../services/s3.service';
 import { processPrebookingReminders } from '../services/reminder.service';
 import { sendPushNotification } from '../services/push.service';
 import { getIO } from '../sockets';
@@ -532,6 +533,156 @@ router.patch('/categories/:id', async (req, res, next) => {
       return;
     }
     res.json({ category: result.rows[0] });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Admin: View full Driver profile, 15-min presigned S3 KYC photos (Selfie/License/RC), & Trip History
+router.get('/drivers/:id', async (req, res, next) => {
+  try {
+    const driverId = req.params.id;
+    const dRes = await pool.query(
+      `SELECT u.id, u.name, u.phone, u.email, u.is_active AS "isActive", u.created_at AS "createdAt",
+              dp.license_no AS "licenseNo", dp.license_doc_url AS "licenseDocUrl",
+              dp.selfie_url AS "selfieUrl", dp.is_acting_driver AS "isActingDriver",
+              dp.transmission_skills AS "transmissionSkills",
+              dp.kyc_status AS "kycStatus", dp.is_online AS "isOnline",
+              dp.rating_avg::float AS "ratingAvg", dp.total_trips AS "totalTrips",
+              dp.billing_model AS "billingModel", dp.commission_due::float AS "commissionDue",
+              dp.credit_limit::float AS "creditLimit", dp.subscription_expires_at AS "subscriptionExpiresAt",
+              v.id AS "vehicleId", v.category_id AS "categoryId", v.reg_number AS "regNumber",
+              v.model AS "vehicleModel", v.rc_doc_url AS "rcDocUrl", v.insurance_doc_url AS "insuranceDocUrl",
+              vc.name AS "categoryName"
+       FROM users u
+       JOIN driver_profiles dp ON dp.user_id = u.id
+       LEFT JOIN vehicles v ON v.driver_id = u.id
+       LEFT JOIN vehicle_categories vc ON vc.id = v.category_id
+       WHERE u.id = $1 AND u.role = 'DRIVER'
+       LIMIT 1`,
+      [driverId]
+    );
+    if (!dRes.rows[0]) {
+      res.status(404).json({ error: 'Driver not found' });
+      return;
+    }
+    const driver = dRes.rows[0];
+    const [selfieUrl, licenseDocUrl, rcDocUrl, insuranceDocUrl, histRes] = await Promise.all([
+      signKycUrl(driver.selfieUrl),
+      signKycUrl(driver.licenseDocUrl),
+      signKycUrl(driver.rcDocUrl),
+      signKycUrl(driver.insuranceDocUrl),
+      pool.query(
+        `SELECT b.id, b.status, b.booking_mode AS "bookingMode",
+                b.pickup_address AS "pickupAddress", b.drop_address AS "dropAddress",
+                b.work_notes AS "workNotes",
+                b.estimated_fare::float AS "estimatedFare",
+                b.final_fare::float AS "finalFare",
+                b.commission_amount::float AS "commissionAmount",
+                b.driver_earning::float AS "driverEarning",
+                b.payment_method AS "paymentMethod", b.payment_status AS "paymentStatus",
+                b.created_at AS "createdAt", b.completed_at AS "completedAt",
+                vc.name AS "categoryName", cu.name AS "customerName", cu.phone AS "customerPhone",
+                r.score AS "ratingScore", r.comment AS "ratingComment"
+         FROM bookings b
+         JOIN vehicle_categories vc ON vc.id = b.category_id
+         JOIN users cu ON cu.id = b.customer_id
+         LEFT JOIN ratings r ON r.booking_id = b.id
+         WHERE b.driver_id = $1
+         ORDER BY b.created_at DESC
+         LIMIT 50`,
+        [driverId]
+      ),
+    ]);
+
+    res.json({
+      driver: {
+        ...driver,
+        selfieUrl,
+        licenseDocUrl,
+        rcDocUrl,
+        insuranceDocUrl,
+      },
+      history: histRes.rows,
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Admin: Edit Driver & Vehicle details
+router.patch('/drivers/:id', async (req, res, next) => {
+  try {
+    const driverId = req.params.id;
+    const body = z
+      .object({
+        name: z.string().min(2).max(100).optional(),
+        phone: z.string().min(10).max(15).optional(),
+        email: z.string().email().nullable().optional(),
+        isActive: z.boolean().optional(),
+        licenseNo: z.string().max(60).optional(),
+        isActingDriver: z.boolean().optional(),
+        transmissionSkills: z.string().max(40).optional(),
+        kycStatus: z.enum(['PENDING', 'APPROVED', 'REJECTED']).optional(),
+        billingModel: z.enum(['COMMISSION', 'SUBSCRIPTION']).optional(),
+        creditLimit: z.number().min(0).optional(),
+        regNumber: z.string().max(40).optional(),
+        vehicleModel: z.string().max(100).optional(),
+        categoryId: z.string().uuid().optional(),
+      })
+      .parse(req.body);
+
+    await pool.query(
+      `UPDATE users
+       SET name = COALESCE($2, name),
+           phone = COALESCE($3, phone),
+           email = CASE WHEN $4::text IS NOT NULL THEN $4 ELSE email END,
+           is_active = COALESCE($5, is_active),
+           updated_at = NOW()
+       WHERE id = $1 AND role = 'DRIVER'`,
+      [driverId, body.name ?? null, body.phone ?? null, body.email ?? null, body.isActive ?? null]
+    );
+
+    await pool.query(
+      `UPDATE driver_profiles
+       SET license_no = COALESCE($2, license_no),
+           is_acting_driver = COALESCE($3, is_acting_driver),
+           transmission_skills = COALESCE($4, transmission_skills),
+           kyc_status = COALESCE($5, kyc_status),
+           billing_model = COALESCE($6, billing_model),
+           credit_limit = COALESCE($7, credit_limit),
+           updated_at = NOW()
+       WHERE user_id = $1`,
+      [
+        driverId,
+        body.licenseNo ?? null,
+        body.isActingDriver ?? null,
+        body.transmissionSkills ?? null,
+        body.kycStatus ?? null,
+        body.billingModel ?? null,
+        body.creditLimit ?? null,
+      ]
+    );
+
+    if (body.regNumber || body.vehicleModel || body.categoryId || body.kycStatus) {
+      await pool.query(
+        `UPDATE vehicles
+         SET reg_number = COALESCE($2, reg_number),
+             model = COALESCE($3, model),
+             category_id = COALESCE($4, category_id),
+             is_verified = CASE WHEN $5 = 'APPROVED' THEN TRUE WHEN $5 = 'REJECTED' THEN FALSE ELSE is_verified END
+         WHERE driver_id = $1`,
+        [
+          driverId,
+          body.regNumber ? body.regNumber.trim().toUpperCase() : null,
+          body.vehicleModel ?? null,
+          body.categoryId ?? null,
+          body.kycStatus ?? null,
+        ]
+      );
+    }
+
+    res.json({ ok: true, message: 'Driver details updated successfully' });
   } catch (err) {
     next(err);
   }

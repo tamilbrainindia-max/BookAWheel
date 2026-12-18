@@ -32,14 +32,14 @@ import {
   saveSession,
 } from './src/lib/authSession';
 import {
+  addSavedPlace,
   loadRecentPlaces,
   loadSavedPlaces,
   RecentPlace,
   recordRecentPlace,
   removeSavedPlace,
   SavedPlace,
-  SavedPlaceSlot,
-  upsertSavedPlace,
+  SavedPlaceIcon,
 } from './src/lib/placesStore';
 
 type BottomTab = 'PASSENGER' | 'NON_PASSENGER' | 'PREBOOK';
@@ -90,6 +90,18 @@ const CAB_TIERS: CabTier[] = [
 ];
 
 const HOUR_PRESETS = ['1', '2', '4', '8'];
+const ACTING_HOUR_PRESETS = ['2', '4', '8', '12'];
+const CUSTOMER_VEHICLE_TYPES = ['Manual Car', 'Automatic Car', 'SUV / Van'] as const;
+const RATING_TAGS = ['Polite', 'Safe Driving', 'On Time', 'Clean'] as const;
+const SAVED_ICON_OPTIONS: Array<{ icon: SavedPlaceIcon; label: string }> = [
+  { icon: 'home-outline', label: 'Home' },
+  { icon: 'briefcase-outline', label: 'Work' },
+  { icon: 'medkit-outline', label: 'Hospital' },
+  { icon: 'school-outline', label: 'School' },
+  { icon: 'cart-outline', label: 'Market' },
+  { icon: 'train-outline', label: 'Station' },
+  { icon: 'star-outline', label: 'Favorite' },
+];
 
 const SCHEDULE_DAYS = [
   { label: 'Today', offsetDays: 0 },
@@ -129,6 +141,8 @@ function getVehicleIcon(slug: string): keyof typeof Ionicons.glyphMap {
       return 'construct';
     case 'tractor':
       return 'trail-sign';
+    case 'acting-driver':
+      return 'person';
     default:
       return 'car';
   }
@@ -156,6 +170,19 @@ export default function App() {
   const [activeLocField, setActiveLocField] = useState<'pickup' | 'drop'>('drop');
   const [savedPlaces, setSavedPlaces] = useState<SavedPlace[]>([]);
   const [recentPlaces, setRecentPlaces] = useState<RecentPlace[]>([]);
+  const [addPlaceModalOpen, setAddPlaceModalOpen] = useState(false);
+  const [newPlaceLabel, setNewPlaceLabel] = useState('');
+  const [newPlaceIcon, setNewPlaceIcon] = useState<SavedPlaceIcon>('home-outline');
+  const [newPlaceSource, setNewPlaceSource] = useState<'pickup' | 'drop'>('pickup');
+  const [actingVehicleType, setActingVehicleType] =
+    useState<(typeof CUSTOMER_VEHICLE_TYPES)[number]>('Manual Car');
+
+  // Post-ride 1-5 star driver rating state
+  const [ratingScore, setRatingScore] = useState(0);
+  const [ratingTags, setRatingTags] = useState<string[]>([]);
+  const [ratingComment, setRatingComment] = useState('');
+  const [ratingSubmitting, setRatingSubmitting] = useState(false);
+  const [ratedBookingIds, setRatedBookingIds] = useState<Record<string, number>>({});
 
   const [activeTab, setActiveTab] = useState<BottomTab>('PASSENGER');
   const [prebookGroup, setPrebookGroup] = useState<VehicleGroup>('PASSENGER');
@@ -430,26 +457,81 @@ export default function App() {
     setEstimate(null);
   }
 
-  async function saveCurrentLocationAs(slot: SavedPlaceSlot, label: string) {
-    const usePickup = activeLocField === 'pickup' || isHourlyMode || !dropCoords;
+  function openAddPlaceModal() {
+    const defaultSrc: 'pickup' | 'drop' =
+      activeLocField === 'drop' && !isHourlyMode && dropCoords ? 'drop' : 'pickup';
+    setNewPlaceSource(defaultSrc);
+    setNewPlaceLabel('');
+    setNewPlaceIcon('home-outline');
+    setAddPlaceModalOpen(true);
+  }
+
+  async function handleSaveNewPlace() {
+    const label = newPlaceLabel.trim();
+    if (!label) {
+      Alert.alert('Enter a Label', 'Name this place (e.g. Home, Office, Hospital, Parents).');
+      return;
+    }
+    const usePickup = newPlaceSource === 'pickup' || isHourlyMode;
     const addr = usePickup ? pickupAddress.trim() : dropAddress.trim();
     const coords = usePickup ? pickupCoords : dropCoords;
     if (!addr || !coords) {
       Alert.alert(
         'Select a Location First',
-        'Detect your GPS or pick an address from search before saving.'
+        `Detect GPS or choose a ${usePickup ? 'From (Pickup)' : 'To (Drop)'} address before saving.`
       );
       return;
     }
-    const updated = await upsertSavedPlace({
-      slot,
+    const updated = await addSavedPlace({
       label,
+      icon: newPlaceIcon,
       address: addr,
       lat: coords.lat,
       lng: coords.lng,
     });
     setSavedPlaces(updated);
+    setAddPlaceModalOpen(false);
     Alert.alert('Saved!', `"${addr.split(',')[0]}" saved as ${label}.`);
+  }
+
+  async function handleSubmitRating(bookingId: string) {
+    if (!token || ratingSubmitting) return;
+    if (ratingScore < 1 || ratingScore > 5) {
+      Alert.alert('Tap a Star', 'Please select 1 to 5 stars to rate your driver.');
+      return;
+    }
+    setRatingSubmitting(true);
+    try {
+      const combinedComment = [...ratingTags, ratingComment.trim()].filter(Boolean).join(' • ');
+      await apiRequest(`/api/v1/bookings/${bookingId}/rate`, token, {
+        method: 'POST',
+        body: JSON.stringify({
+          score: ratingScore,
+          ...(combinedComment ? { comment: combinedComment } : {}),
+        }),
+      });
+      setRatedBookingIds((prev) => ({ ...prev, [bookingId]: ratingScore }));
+      setActiveBooking((prev: any) =>
+        prev && prev.id === bookingId
+          ? { ...prev, ratingScore, ratingComment: combinedComment || null }
+          : prev
+      );
+      setHistory((prev) =>
+        prev.map((b) =>
+          b.id === bookingId
+            ? { ...b, ratingScore, ratingComment: combinedComment || null }
+            : b
+        )
+      );
+      setRatingScore(0);
+      setRatingTags([]);
+      setRatingComment('');
+      Alert.alert('Thank You! ⭐', 'Your driver rating has been submitted.');
+    } catch (err) {
+      Alert.alert('Rating Error', (err as Error).message);
+    } finally {
+      setRatingSubmitting(false);
+    }
   }
 
   async function handleLogin() {
@@ -552,6 +634,7 @@ export default function App() {
   }, [token, activeBooking?.id, activeBooking?.status]);
 
   const isCabSelected = String(selectedCat?.slug || '').toLowerCase() === 'car';
+  const isActingDriver = String(selectedCat?.slug || '').toLowerCase() === 'acting-driver';
   const isHourlyMode = selectedCat?.bookingMode === 'HOURLY_SITE';
   const isPrebookMode = activeTab === 'PREBOOK';
 
@@ -621,7 +704,9 @@ export default function App() {
 
     const cabNote = isCabSelected
       ? `Cab Option: ${selectedCabTier.name} (${selectedCabTier.seats}, ${selectedCabTier.badge})`
-      : '';
+      : isActingDriver
+        ? `Acting Driver • Customer Vehicle: ${actingVehicleType}`
+        : '';
     const combinedNotes = [cabNote, workNotes.trim()].filter(Boolean).join(' • ');
 
     setSubmitting(true);
@@ -993,15 +1078,92 @@ export default function App() {
             )}
 
             {['COMPLETED', 'PAID'].includes(activeBooking.status) && (
-              <TouchableOpacity
-                style={styles.primaryBtn}
-                onPress={() => {
-                  setActiveBooking(null);
-                  setDriverLiveLoc(null);
-                }}
-              >
-                <Text style={styles.primaryBtnText}>Book Another Vehicle</Text>
-              </TouchableOpacity>
+              <>
+                {activeBooking.ratingScore || ratedBookingIds[activeBooking.id] ? (
+                  <View style={styles.ratingDoneBox}>
+                    <Ionicons name="star" size={18} color="#fbbf24" />
+                    <Text style={styles.ratingDoneText}>
+                      You rated {activeBooking.driverName || 'your driver'}{' '}
+                      {activeBooking.ratingScore || ratedBookingIds[activeBooking.id]}/5 ⭐
+                    </Text>
+                  </View>
+                ) : (
+                  <View style={styles.ratingCard}>
+                    <Text style={styles.sectionTitle}>
+                      Rate {activeBooking.driverName || 'Your Driver'}
+                    </Text>
+                    <Text style={styles.mutedText}>
+                      How was your ride? Your feedback helps keep BookAWheel drivers 5-star.
+                    </Text>
+                    <View style={styles.starRow}>
+                      {[1, 2, 3, 4, 5].map((star) => (
+                        <TouchableOpacity
+                          key={star}
+                          onPress={() => setRatingScore(star)}
+                          style={{ padding: 4 }}
+                        >
+                          <Ionicons
+                            name={star <= ratingScore ? 'star' : 'star-outline'}
+                            size={34}
+                            color={star <= ratingScore ? '#f59e0b' : '#475569'}
+                          />
+                        </TouchableOpacity>
+                      ))}
+                    </View>
+                    <View style={styles.chipRow}>
+                      {RATING_TAGS.map((tag) => {
+                        const active = ratingTags.includes(tag);
+                        return (
+                          <TouchableOpacity
+                            key={tag}
+                            style={[styles.miniChip, active && styles.miniChipActive]}
+                            onPress={() =>
+                              setRatingTags((prev) =>
+                                prev.includes(tag) ? prev.filter((t) => t !== tag) : [...prev, tag]
+                              )
+                            }
+                          >
+                            <Text
+                              style={[styles.miniChipText, active && styles.miniChipTextActive]}
+                            >
+                              {tag}
+                            </Text>
+                          </TouchableOpacity>
+                        );
+                      })}
+                    </View>
+                    <TextInput
+                      style={styles.input}
+                      placeholder="Optional feedback for driver..."
+                      placeholderTextColor="#64748b"
+                      value={ratingComment}
+                      onChangeText={setRatingComment}
+                    />
+                    <TouchableOpacity
+                      style={[styles.primaryBtn, ratingScore === 0 && { opacity: 0.55 }]}
+                      onPress={() => void handleSubmitRating(activeBooking.id)}
+                      disabled={ratingSubmitting}
+                    >
+                      <Text style={styles.primaryBtnText}>
+                        {ratingSubmitting ? 'Submitting…' : 'Submit Driver Rating'}
+                      </Text>
+                    </TouchableOpacity>
+                  </View>
+                )}
+
+                <TouchableOpacity
+                  style={styles.secondaryBtn}
+                  onPress={() => {
+                    setActiveBooking(null);
+                    setDriverLiveLoc(null);
+                    setRatingScore(0);
+                    setRatingTags([]);
+                    setRatingComment('');
+                  }}
+                >
+                  <Text style={styles.secondaryBtnText}>Book Another Vehicle</Text>
+                </TouchableOpacity>
+              </>
             )}
           </View>
         ) : (
@@ -1200,7 +1362,11 @@ export default function App() {
             <View style={styles.card}>
               <View style={styles.rowBetween}>
                 <Text style={styles.sectionTitle}>
-                  {isHourlyMode ? 'Work-Site Details' : 'Pickup & Drop Location'}
+                  {isActingDriver
+                    ? 'Acting Driver Pickup & Hours'
+                    : isHourlyMode
+                      ? 'Work-Site Details'
+                      : 'Pickup & Drop Location'}
                 </Text>
                 <TouchableOpacity
                   style={styles.locateBtn}
@@ -1220,12 +1386,33 @@ export default function App() {
                 <View style={[styles.dot, { backgroundColor: '#10b981' }]} />
                 <TextInput
                   style={styles.routeInput}
-                  placeholder={isHourlyMode ? 'Search Work-Site Address' : 'Search Pickup Address'}
+                  placeholder={
+                    isActingDriver
+                      ? 'From: Where should driver meet your car?'
+                      : isHourlyMode
+                        ? 'From: Search Work-Site Address'
+                        : 'From: Search Pickup Address'
+                  }
                   placeholderTextColor="#64748b"
                   value={pickupAddress}
                   onFocus={() => setActiveLocField('pickup')}
                   onChangeText={(txt) => searchPlaces(txt, 'pickup')}
                 />
+                {pickupAddress.length > 0 && (
+                  <TouchableOpacity
+                    style={styles.clearInputBtn}
+                    accessibilityLabel="Clear From Address"
+                    onPress={() => {
+                      setPickupAddress('');
+                      setPickupCoords(null);
+                      setPickupSuggestions([]);
+                      setEstimate(null);
+                      setActiveLocField('pickup');
+                    }}
+                  >
+                    <Ionicons name="close" size={14} color="#cbd5e1" />
+                  </TouchableOpacity>
+                )}
               </View>
 
               {pickupSuggestions.map((s, idx) => (
@@ -1248,9 +1435,34 @@ export default function App() {
 
               {isHourlyMode ? (
                 <>
-                  <Text style={styles.fieldLabel}>Estimated Work Duration (Hours)</Text>
+                  {isActingDriver && (
+                    <>
+                      <Text style={styles.fieldLabel}>Your Vehicle Type</Text>
+                      <View style={styles.chipRow}>
+                        {CUSTOMER_VEHICLE_TYPES.map((vt) => (
+                          <TouchableOpacity
+                            key={vt}
+                            style={[styles.miniChip, actingVehicleType === vt && styles.miniChipActive]}
+                            onPress={() => setActingVehicleType(vt)}
+                          >
+                            <Text
+                              style={[
+                                styles.miniChipText,
+                                actingVehicleType === vt && styles.miniChipTextActive,
+                              ]}
+                            >
+                              {vt}
+                            </Text>
+                          </TouchableOpacity>
+                        ))}
+                      </View>
+                    </>
+                  )}
+                  <Text style={styles.fieldLabel}>
+                    {isActingDriver ? 'Driver Duration (Hours)' : 'Estimated Work Duration (Hours)'}
+                  </Text>
                   <View style={styles.chipRow}>
-                    {HOUR_PRESETS.map((h) => (
+                    {(isActingDriver ? ACTING_HOUR_PRESETS : HOUR_PRESETS).map((h) => (
                       <TouchableOpacity
                         key={h}
                         style={[styles.miniChip, estimatedHours === h && styles.miniChipActive]}
@@ -1272,7 +1484,11 @@ export default function App() {
                   </View>
                   <TextInput
                     style={[styles.input, { marginTop: 10 }]}
-                    placeholder="Work Notes (e.g. Foundation digging, plot clearing)"
+                    placeholder={
+                      isActingDriver
+                        ? 'Trip Notes (e.g. Outstation to Madurai, Return same day)'
+                        : 'Work Notes (e.g. Foundation digging, plot clearing)'
+                    }
                     placeholderTextColor="#64748b"
                     value={workNotes}
                     onChangeText={setWorkNotes}
@@ -1284,12 +1500,27 @@ export default function App() {
                     <View style={[styles.dot, { backgroundColor: '#f59e0b' }]} />
                     <TextInput
                       style={styles.routeInput}
-                      placeholder="Search Drop Address (e.g. Vallioor Bus Stand)"
+                      placeholder="To: Search Drop Address (e.g. Vallioor Bus Stand)"
                       placeholderTextColor="#64748b"
                       value={dropAddress}
                       onFocus={() => setActiveLocField('drop')}
                       onChangeText={(txt) => searchPlaces(txt, 'drop')}
                     />
+                    {dropAddress.length > 0 && (
+                      <TouchableOpacity
+                        style={styles.clearInputBtn}
+                        accessibilityLabel="Clear To Address"
+                        onPress={() => {
+                          setDropAddress('');
+                          setDropCoords(null);
+                          setDropSuggestions([]);
+                          setEstimate(null);
+                          setActiveLocField('drop');
+                        }}
+                      >
+                        <Ionicons name="close" size={14} color="#cbd5e1" />
+                      </TouchableOpacity>
+                    )}
                   </View>
 
                   {dropSuggestions.map((s, idx) => (
@@ -1329,43 +1560,26 @@ export default function App() {
                   </TouchableOpacity>
                 </View>
 
-                <View style={styles.chipRow}>
-                  {(
-                    [
-                      { slot: 'home', label: 'Home', icon: 'home-outline' },
-                      { slot: 'work', label: 'Work', icon: 'briefcase-outline' },
-                      { slot: 'fav', label: 'Favorite', icon: 'star-outline' },
-                    ] as const
-                  ).map((item) => {
-                    const found = savedPlaces.find((p) => p.slot === item.slot);
-                    return (
+                <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+                  <View style={{ flexDirection: 'row', gap: 8, paddingVertical: 2 }}>
+                    {savedPlaces.map((sp) => (
                       <TouchableOpacity
-                        key={item.slot}
-                        style={[styles.savedChip, found && styles.savedChipFilled]}
-                        onPress={() => {
-                          if (found) {
-                            applyPlaceToField(
-                              found,
-                              isHourlyMode ? 'pickup' : activeLocField
-                            );
-                          } else {
-                            void saveCurrentLocationAs(item.slot, item.label);
-                          }
-                        }}
-                        onLongPress={() => void saveCurrentLocationAs(item.slot, item.label)}
+                        key={sp.id}
+                        style={[styles.savedChip, styles.savedChipFilled]}
+                        onPress={() =>
+                          applyPlaceToField(sp, isHourlyMode ? 'pickup' : activeLocField)
+                        }
                       >
-                        <Ionicons
-                          name={item.icon}
-                          size={13}
-                          color={found ? '#fbbf24' : '#94a3b8'}
-                        />
-                        <Text style={[styles.savedChipText, found && { color: '#fef3c7' }]}>
-                          {found ? item.label : `+ Save ${item.label}`}
-                        </Text>
+                        <Ionicons name={sp.icon || 'location-outline'} size={13} color="#fbbf24" />
+                        <Text style={[styles.savedChipText, { color: '#fef3c7' }]}>{sp.label}</Text>
                       </TouchableOpacity>
-                    );
-                  })}
-                </View>
+                    ))}
+                    <TouchableOpacity style={styles.savedChip} onPress={openAddPlaceModal}>
+                      <Ionicons name="add-circle-outline" size={14} color="#fbbf24" />
+                      <Text style={[styles.savedChipText, { color: '#fbbf24' }]}>Add Place</Text>
+                    </TouchableOpacity>
+                  </View>
+                </ScrollView>
 
                 {recentPlaces.length > 0 && (
                   <>
@@ -1528,24 +1742,27 @@ export default function App() {
             </Text>
             {savedPlaces.length === 0 ? (
               <Text style={[styles.mutedText, { marginTop: 4 }]}>
-                No saved places yet. Tap "+ Save Home / Work / Favorite" on the booking screen.
+                No saved places yet. Tap "+ Add Place" on the booking screen to save unlimited locations.
               </Text>
             ) : (
-              savedPlaces.map((sp) => (
-                <View key={sp.slot} style={styles.profilePlaceRow}>
-                  <View style={{ flex: 1 }}>
-                    <Text style={styles.historyTitle}>{sp.label}</Text>
-                    <Text style={styles.meta} numberOfLines={1}>
-                      {sp.address}
-                    </Text>
+              <ScrollView style={{ maxHeight: 200 }}>
+                {savedPlaces.map((sp) => (
+                  <View key={sp.id} style={styles.profilePlaceRow}>
+                    <Ionicons name={sp.icon || 'location-outline'} size={16} color="#fbbf24" />
+                    <View style={{ flex: 1 }}>
+                      <Text style={styles.historyTitle}>{sp.label}</Text>
+                      <Text style={styles.meta} numberOfLines={1}>
+                        {sp.address}
+                      </Text>
+                    </View>
+                    <TouchableOpacity
+                      onPress={async () => setSavedPlaces(await removeSavedPlace(sp.id))}
+                    >
+                      <Ionicons name="trash-outline" size={18} color="#f87171" />
+                    </TouchableOpacity>
                   </View>
-                  <TouchableOpacity
-                    onPress={async () => setSavedPlaces(await removeSavedPlace(sp.slot))}
-                  >
-                    <Ionicons name="trash-outline" size={18} color="#f87171" />
-                  </TouchableOpacity>
-                </View>
-              ))
+                ))}
+              </ScrollView>
             )}
 
             <View style={{ gap: 10, marginTop: 16 }}>
@@ -1632,6 +1849,11 @@ export default function App() {
                     <Text style={styles.meta}>From: {b.pickupAddress}</Text>
                     {b.dropAddress && <Text style={styles.meta}>To: {b.dropAddress}</Text>}
                     {b.workNotes && <Text style={styles.meta}>{b.workNotes}</Text>}
+                    {b.ratingScore ? (
+                      <Text style={[styles.amberTiny, { marginTop: 4 }]}>
+                        ⭐ Rated {b.ratingScore}/5{b.ratingComment ? ` • ${b.ratingComment}` : ''}
+                      </Text>
+                    ) : null}
                   </View>
                 ))
               )}
@@ -1642,6 +1864,115 @@ export default function App() {
               onPress={handleDeleteAccount}
             >
               <Text style={styles.dangerBtnText}>Delete My Account &amp; Data</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
+
+      {/* ADD NEW SAVED PLACE MODAL (UNLIMITED PLACES) */}
+      <Modal
+        visible={addPlaceModalOpen}
+        animationType="slide"
+        transparent
+        onRequestClose={() => setAddPlaceModalOpen(false)}
+      >
+        <View style={styles.modalOverlay}>
+          <View style={styles.modalSheet}>
+            <View style={styles.rowBetween}>
+              <Text style={styles.sectionTitle}>Add Saved Place</Text>
+              <TouchableOpacity onPress={() => setAddPlaceModalOpen(false)}>
+                <Ionicons name="close-circle" size={26} color="#94a3b8" />
+              </TouchableOpacity>
+            </View>
+
+            {!isHourlyMode && (
+              <>
+                <Text style={[styles.fieldLabel, { marginTop: 12 }]}>Save Address From</Text>
+                <View style={styles.segmentWrap}>
+                  <TouchableOpacity
+                    style={[
+                      styles.segmentBtn,
+                      newPlaceSource === 'pickup' && styles.segmentBtnActive,
+                    ]}
+                    onPress={() => setNewPlaceSource('pickup')}
+                  >
+                    <Text
+                      style={[
+                        styles.segmentText,
+                        newPlaceSource === 'pickup' && styles.segmentTextActive,
+                      ]}
+                    >
+                      From (Pickup)
+                    </Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={[
+                      styles.segmentBtn,
+                      newPlaceSource === 'drop' && styles.segmentBtnActive,
+                    ]}
+                    onPress={() => setNewPlaceSource('drop')}
+                  >
+                    <Text
+                      style={[
+                        styles.segmentText,
+                        newPlaceSource === 'drop' && styles.segmentTextActive,
+                      ]}
+                    >
+                      To (Drop)
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+              </>
+            )}
+
+            <Text style={[styles.meta, { marginTop: 8 }]} numberOfLines={2}>
+              📍{' '}
+              {(newPlaceSource === 'pickup' || isHourlyMode ? pickupAddress : dropAddress) ||
+                'No address selected yet'}
+            </Text>
+
+            <Text style={[styles.fieldLabel, { marginTop: 12 }]}>Place Name</Text>
+            <TextInput
+              style={[styles.input, { marginTop: 4 }]}
+              placeholder="e.g. Home, Office, Hospital, Mom's House, Bus Stand"
+              placeholderTextColor="#64748b"
+              value={newPlaceLabel}
+              onChangeText={setNewPlaceLabel}
+            />
+
+            <Text style={[styles.fieldLabel, { marginTop: 12 }]}>Choose Icon</Text>
+            <View style={[styles.chipRow, { marginTop: 6 }]}>
+              {SAVED_ICON_OPTIONS.map((opt) => {
+                const active = newPlaceIcon === opt.icon;
+                return (
+                  <TouchableOpacity
+                    key={opt.icon}
+                    style={[styles.miniChip, active && styles.miniChipActive]}
+                    onPress={() => {
+                      setNewPlaceIcon(opt.icon);
+                      if (!newPlaceLabel.trim()) setNewPlaceLabel(opt.label);
+                    }}
+                  >
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
+                      <Ionicons
+                        name={opt.icon}
+                        size={14}
+                        color={active ? '#020617' : '#cbd5e1'}
+                      />
+                      <Text style={[styles.miniChipText, active && styles.miniChipTextActive]}>
+                        {opt.label}
+                      </Text>
+                    </View>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+
+            <TouchableOpacity
+              style={[styles.primaryBtn, { marginTop: 16 }]}
+              onPress={() => void handleSaveNewPlace()}
+            >
+              <Text style={styles.primaryBtnText}>Save Place</Text>
             </TouchableOpacity>
           </View>
         </View>
@@ -2143,4 +2474,41 @@ const styles = StyleSheet.create({
     borderTopColor: '#1e293b',
     paddingVertical: 10,
   },
+  clearInputBtn: {
+    width: 24,
+    height: 24,
+    borderRadius: 12,
+    backgroundColor: '#334155',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  ratingCard: {
+    backgroundColor: '#020617',
+    borderWidth: 1,
+    borderColor: '#f59e0b66',
+    borderRadius: 16,
+    padding: 14,
+    gap: 10,
+    marginTop: 4,
+  },
+  starRow: {
+    flexDirection: 'row',
+    justifyContent: 'center',
+    alignItems: 'center',
+    gap: 6,
+    paddingVertical: 4,
+  },
+  ratingDoneBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    backgroundColor: '#451a0366',
+    borderWidth: 1,
+    borderColor: '#f59e0b66',
+    borderRadius: 12,
+    paddingVertical: 10,
+    paddingHorizontal: 14,
+  },
+  ratingDoneText: { color: '#fde68a', fontWeight: '700', fontSize: 13 },
 });

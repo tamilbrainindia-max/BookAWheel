@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Alert,
+  Image,
   Linking,
   Modal,
   Platform,
@@ -16,6 +17,7 @@ import {
 } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import { Ionicons } from '@expo/vector-icons';
+import * as ImagePicker from 'expo-image-picker';
 import * as Location from 'expo-location';
 import { io, Socket } from 'socket.io-client';
 import { API_BASE, apiRequest } from './src/lib/api';
@@ -70,11 +72,20 @@ export default function App() {
   const [pin, setPin] = useState('');
 
   // Clean empty KYC inputs (no fake hardcoded defaults)
+  const [isActingDriver, setIsActingDriver] = useState(false);
+  const [transmissionSkills, setTransmissionSkills] = useState<'Manual' | 'Automatic' | 'Both'>('Both');
   const [licenseNo, setLicenseNo] = useState('');
   const [regNumber, setRegNumber] = useState('');
   const [vehicleModel, setVehicleModel] = useState('');
   const [categories, setCategories] = useState<any[]>([]);
   const [selectedCatId, setSelectedCatId] = useState<string>('');
+  const [selfieKey, setSelfieKey] = useState('');
+  const [selfiePreview, setSelfiePreview] = useState('');
+  const [licenseDocKey, setLicenseDocKey] = useState('');
+  const [licensePreview, setLicensePreview] = useState('');
+  const [rcDocKey, setRcDocKey] = useState('');
+  const [rcPreview, setRcPreview] = useState('');
+  const [uploadingDoc, setUploadingDoc] = useState<'selfie' | 'license' | 'rc' | null>(null);
 
   const [driverName, setDriverName] = useState('');
   const [vehicle, setVehicle] = useState<any>(null);
@@ -223,23 +234,140 @@ export default function App() {
     }
   }
 
+  async function uploadKycPhoto(docType: 'selfie' | 'license' | 'rc', useCamera: boolean) {
+    if (!token || uploadingDoc) return;
+    try {
+      if (useCamera) {
+        const perm = await ImagePicker.requestCameraPermissionsAsync();
+        if (perm.status !== 'granted') {
+          Alert.alert('Camera Permission Required', 'Allow camera access to capture your KYC photo.');
+          return;
+        }
+      } else {
+        const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+        if (perm.status !== 'granted') {
+          Alert.alert('Gallery Permission Required', 'Allow photo access to upload your document.');
+          return;
+        }
+      }
+
+      const result = useCamera
+        ? await ImagePicker.launchCameraAsync({
+            mediaTypes: ['images'],
+            cameraType:
+              docType === 'selfie'
+                ? ImagePicker.CameraType.front
+                : ImagePicker.CameraType.back,
+            quality: 0.72,
+          })
+        : await ImagePicker.launchImageLibraryAsync({
+            mediaTypes: ['images'],
+            quality: 0.72,
+          });
+
+      if (result.canceled || !result.assets?.[0]) return;
+      const asset = result.assets[0];
+      const uri = asset.uri;
+      const mime = asset.mimeType || 'image/jpeg';
+      const ext = mime.includes('png') ? 'png' : 'jpg';
+
+      setUploadingDoc(docType);
+      const formData = new FormData();
+      formData.append('file', {
+        uri,
+        name: `${docType}.${ext}`,
+        type: mime,
+      } as any);
+
+      const resp = await fetch(`${API_BASE}/api/v1/drivers/upload-doc?docType=${docType}`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+        body: formData,
+      });
+      const json = await resp.json().catch(() => ({}));
+      if (!resp.ok || !json.url) {
+        throw new Error(json.error || `Upload failed (${resp.status})`);
+      }
+
+      if (docType === 'selfie') {
+        setSelfieKey(json.url);
+        setSelfiePreview(uri);
+      } else if (docType === 'license') {
+        setLicenseDocKey(json.url);
+        setLicensePreview(uri);
+      } else {
+        setRcDocKey(json.url);
+        setRcPreview(uri);
+      }
+    } catch (err) {
+      Alert.alert('Upload Failed', (err as Error).message);
+    } finally {
+      setUploadingDoc(null);
+    }
+  }
+
+  function promptDocumentSource(docType: 'license' | 'rc', title: string) {
+    Alert.alert(title, 'Choose how to upload your clear document photo:', [
+      { text: 'Take Photo (Camera)', onPress: () => void uploadKycPhoto(docType, true) },
+      { text: 'Choose from Gallery', onPress: () => void uploadKycPhoto(docType, false) },
+      { text: 'Cancel', style: 'cancel' },
+    ]);
+  }
+
   async function submitVehicleKyc() {
-    if (!token || !selectedCatId) return;
-    if (!licenseNo.trim() || !regNumber.trim() || !vehicleModel.trim()) {
-      Alert.alert('Missing Details', 'Enter your License No, Vehicle Reg No, and Model.');
+    if (!token) return;
+    if (!licenseNo.trim()) {
+      Alert.alert('License Number Required', 'Enter your Driving License number.');
       return;
+    }
+    if (!selfieKey) {
+      Alert.alert('Live Selfie Required', 'Please take a live front-camera selfie for verification.');
+      return;
+    }
+    if (!licenseDocKey) {
+      Alert.alert('Driving License Photo Required', 'Please upload a clear photo of your Driving License.');
+      return;
+    }
+    if (!isActingDriver) {
+      if (!selectedCatId || !regNumber.trim() || !vehicleModel.trim()) {
+        Alert.alert('Missing Vehicle Details', 'Select your vehicle category and enter Reg No & Model.');
+        return;
+      }
+      if (!rcDocKey) {
+        Alert.alert('RC Book Photo Required', 'Please upload a clear photo of your Vehicle RC Book.');
+        return;
+      }
     }
     try {
       await apiRequest('/api/v1/drivers/kyc', token, {
         method: 'POST',
-        body: JSON.stringify({
-          licenseNo: licenseNo.trim(),
-          categoryId: selectedCatId,
-          regNumber: regNumber.trim().toUpperCase(),
-          model: vehicleModel.trim(),
-        }),
+        body: JSON.stringify(
+          isActingDriver
+            ? {
+                isActingDriver: true,
+                licenseNo: licenseNo.trim(),
+                selfieUrl: selfieKey,
+                licenseDocUrl: licenseDocKey,
+                transmissionSkills,
+              }
+            : {
+                isActingDriver: false,
+                licenseNo: licenseNo.trim(),
+                selfieUrl: selfieKey,
+                licenseDocUrl: licenseDocKey,
+                rcDocUrl: rcDocKey,
+                categoryId: selectedCatId,
+                regNumber: regNumber.trim().toUpperCase(),
+                model: vehicleModel.trim(),
+              }
+        ),
       });
-      Alert.alert('Submitted!', 'Your vehicle KYC was sent to BookAWheel Admin for approval.');
+      Alert.alert(
+        'KYC Submitted!',
+        isActingDriver
+          ? 'Your Acting Driver Selfie & License were securely uploaded to AWS S3 for Admin approval.'
+          : 'Your Selfie, License & RC Book were securely uploaded to AWS S3 for Admin approval.'
+      );
       await loadProfile(token);
     } catch (err) {
       Alert.alert('KYC Error', (err as Error).message);
@@ -741,32 +869,99 @@ export default function App() {
         {/* ==================== TAB 1: JOBS ==================== */}
         {activeTab === 'JOBS' && (
           <>
-            {/* KYC Onboarding Card if driver hasn't registered a vehicle yet */}
+            {/* KYC Onboarding Card if driver hasn't registered a vehicle / acting driver profile yet */}
             {!vehicle && (
               <View style={[styles.card, { borderColor: '#f59e0b', borderWidth: 1.2 }]}>
-                <Text style={styles.sectionTitle}>Register Your Vehicle (KYC)</Text>
-                <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-                  {categories.map((cat) => (
-                    <TouchableOpacity
-                      key={cat.id}
-                      onPress={() => setSelectedCatId(cat.id)}
-                      style={[
-                        styles.miniChip,
-                        selectedCatId === cat.id && styles.miniChipActive,
-                        { marginRight: 8 },
-                      ]}
-                    >
-                      <Text
-                        style={[
-                          styles.miniChipText,
-                          selectedCatId === cat.id && styles.miniChipTextActive,
-                        ]}
-                      >
-                        {cat.name}
-                      </Text>
-                    </TouchableOpacity>
-                  ))}
-                </ScrollView>
+                <Text style={styles.sectionTitle}>Driver Registration &amp; KYC</Text>
+                <Text style={styles.mutedText}>
+                  Choose how you want to drive on BookAWheel. All photos are encrypted in AWS S3.
+                </Text>
+
+                {/* WITH VEHICLE vs ACTING DRIVER TOGGLE */}
+                <View style={styles.segmentWrap}>
+                  <TouchableOpacity
+                    style={[styles.segmentBtn, !isActingDriver && styles.segmentBtnActive]}
+                    onPress={() => setIsActingDriver(false)}
+                  >
+                    <Ionicons
+                      name="car-sport"
+                      size={15}
+                      color={!isActingDriver ? '#020617' : '#94a3b8'}
+                    />
+                    <Text style={[styles.segmentText, !isActingDriver && styles.segmentTextActive]}>
+                      With My Vehicle
+                    </Text>
+                  </TouchableOpacity>
+
+                  <TouchableOpacity
+                    style={[styles.segmentBtn, isActingDriver && styles.segmentBtnActive]}
+                    onPress={() => setIsActingDriver(true)}
+                  >
+                    <Ionicons
+                      name="person"
+                      size={15}
+                      color={isActingDriver ? '#020617' : '#94a3b8'}
+                    />
+                    <Text style={[styles.segmentText, isActingDriver && styles.segmentTextActive]}>
+                      Acting Driver
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+
+                {isActingDriver ? (
+                  <View style={{ gap: 6 }}>
+                    <Text style={styles.meta}>
+                      No vehicle needed — drive customers&apos; own cars/vans. Select transmission skills:
+                    </Text>
+                    <View style={{ flexDirection: 'row', gap: 8 }}>
+                      {(['Manual', 'Automatic', 'Both'] as const).map((tr) => (
+                        <TouchableOpacity
+                          key={tr}
+                          onPress={() => setTransmissionSkills(tr)}
+                          style={[
+                            styles.miniChip,
+                            transmissionSkills === tr && styles.miniChipActive,
+                          ]}
+                        >
+                          <Text
+                            style={[
+                              styles.miniChipText,
+                              transmissionSkills === tr && styles.miniChipTextActive,
+                            ]}
+                          >
+                            {tr}
+                          </Text>
+                        </TouchableOpacity>
+                      ))}
+                    </View>
+                  </View>
+                ) : (
+                  <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+                    {categories
+                      .filter((c) => c.slug !== 'acting-driver')
+                      .map((cat) => (
+                        <TouchableOpacity
+                          key={cat.id}
+                          onPress={() => setSelectedCatId(cat.id)}
+                          style={[
+                            styles.miniChip,
+                            selectedCatId === cat.id && styles.miniChipActive,
+                            { marginRight: 8 },
+                          ]}
+                        >
+                          <Text
+                            style={[
+                              styles.miniChipText,
+                              selectedCatId === cat.id && styles.miniChipTextActive,
+                            ]}
+                          >
+                            {cat.name}
+                          </Text>
+                        </TouchableOpacity>
+                      ))}
+                  </ScrollView>
+                )}
+
                 <TextInput
                   style={styles.input}
                   placeholder="Driving License No (e.g. TN72-2024-00123)"
@@ -774,23 +969,117 @@ export default function App() {
                   value={licenseNo}
                   onChangeText={setLicenseNo}
                 />
-                <TextInput
-                  style={styles.input}
-                  placeholder="Vehicle Reg No (e.g. TN-72-AB-1234)"
-                  placeholderTextColor="#64748b"
-                  autoCapitalize="characters"
-                  value={regNumber}
-                  onChangeText={setRegNumber}
-                />
-                <TextInput
-                  style={styles.input}
-                  placeholder="Vehicle Model (e.g. Bajaj Auto / Swift Dzire / JCB 3DX)"
-                  placeholderTextColor="#64748b"
-                  value={vehicleModel}
-                  onChangeText={setVehicleModel}
-                />
+
+                {!isActingDriver && (
+                  <>
+                    <TextInput
+                      style={styles.input}
+                      placeholder="Vehicle Reg No (e.g. TN-72-AB-1234)"
+                      placeholderTextColor="#64748b"
+                      autoCapitalize="characters"
+                      value={regNumber}
+                      onChangeText={setRegNumber}
+                    />
+                    <TextInput
+                      style={styles.input}
+                      placeholder="Vehicle Model (e.g. Bajaj Auto / Swift Dzire / JCB 3DX)"
+                      placeholderTextColor="#64748b"
+                      value={vehicleModel}
+                      onChangeText={setVehicleModel}
+                    />
+                  </>
+                )}
+
+                {/* S3 DOCUMENT UPLOAD BUTTONS: LIVE SELFIE + LICENSE + (RC BOOK IF WITH VEHICLE) */}
+                <TouchableOpacity
+                  style={[styles.uploadBox, selfieKey && styles.uploadBoxDone]}
+                  onPress={() => void uploadKycPhoto('selfie', true)}
+                  disabled={uploadingDoc !== null}
+                >
+                  {selfiePreview ? (
+                    <Image source={{ uri: selfiePreview }} style={styles.uploadThumb} />
+                  ) : (
+                    <Ionicons name="camera" size={22} color="#fbbf24" />
+                  )}
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.uploadTitle}>
+                      {uploadingDoc === 'selfie'
+                        ? 'Uploading Selfie to S3…'
+                        : selfieKey
+                          ? 'Live Selfie Uploaded ✓'
+                          : 'Take Live Selfie (Required)'}
+                    </Text>
+                    <Text style={styles.mutedText}>Opens front camera to verify your face</Text>
+                  </View>
+                  <Ionicons
+                    name={selfieKey ? 'checkmark-circle' : 'chevron-forward'}
+                    size={20}
+                    color={selfieKey ? '#10b981' : '#64748b'}
+                  />
+                </TouchableOpacity>
+
+                <TouchableOpacity
+                  style={[styles.uploadBox, licenseDocKey && styles.uploadBoxDone]}
+                  onPress={() => promptDocumentSource('license', 'Upload Driving License')}
+                  disabled={uploadingDoc !== null}
+                >
+                  {licensePreview ? (
+                    <Image source={{ uri: licensePreview }} style={styles.uploadThumb} />
+                  ) : (
+                    <Ionicons name="card-outline" size={22} color="#fbbf24" />
+                  )}
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.uploadTitle}>
+                      {uploadingDoc === 'license'
+                        ? 'Uploading License to S3…'
+                        : licenseDocKey
+                          ? 'Driving License Uploaded ✓'
+                          : 'Upload Driving License (Required)'}
+                    </Text>
+                    <Text style={styles.mutedText}>Clear photo of front of your DL</Text>
+                  </View>
+                  <Ionicons
+                    name={licenseDocKey ? 'checkmark-circle' : 'chevron-forward'}
+                    size={20}
+                    color={licenseDocKey ? '#10b981' : '#64748b'}
+                  />
+                </TouchableOpacity>
+
+                {!isActingDriver && (
+                  <TouchableOpacity
+                    style={[styles.uploadBox, rcDocKey && styles.uploadBoxDone]}
+                    onPress={() => promptDocumentSource('rc', 'Upload Vehicle RC Book')}
+                    disabled={uploadingDoc !== null}
+                  >
+                    {rcPreview ? (
+                      <Image source={{ uri: rcPreview }} style={styles.uploadThumb} />
+                    ) : (
+                      <Ionicons name="document-text-outline" size={22} color="#fbbf24" />
+                    )}
+                    <View style={{ flex: 1 }}>
+                      <Text style={styles.uploadTitle}>
+                        {uploadingDoc === 'rc'
+                          ? 'Uploading RC Book to S3…'
+                          : rcDocKey
+                            ? 'RC Book Uploaded ✓'
+                            : 'Upload Vehicle RC Book (Required)'}
+                      </Text>
+                      <Text style={styles.mutedText}>Clear photo of Registration Certificate</Text>
+                    </View>
+                    <Ionicons
+                      name={rcDocKey ? 'checkmark-circle' : 'chevron-forward'}
+                      size={20}
+                      color={rcDocKey ? '#10b981' : '#64748b'}
+                    />
+                  </TouchableOpacity>
+                )}
+
                 <TouchableOpacity style={styles.primaryBtn} onPress={submitVehicleKyc}>
-                  <Text style={styles.primaryBtnText}>Submit Vehicle for KYC Approval</Text>
+                  <Text style={styles.primaryBtnText}>
+                    {isActingDriver
+                      ? 'Submit Acting Driver KYC for Approval'
+                      : 'Submit Vehicle & KYC for Approval'}
+                  </Text>
                 </TouchableOpacity>
               </View>
             )}
@@ -1559,4 +1848,46 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     marginTop: 1,
   },
+  segmentWrap: {
+    flexDirection: 'row',
+    backgroundColor: '#020617',
+    borderRadius: 12,
+    padding: 4,
+    gap: 4,
+  },
+  segmentBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingVertical: 9,
+    borderRadius: 9,
+  },
+  segmentBtnActive: { backgroundColor: '#f59e0b' },
+  segmentText: { color: '#94a3b8', fontWeight: '700', fontSize: 12 },
+  segmentTextActive: { color: '#020617' },
+  uploadBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    backgroundColor: '#020617',
+    borderWidth: 1,
+    borderColor: '#334155',
+    borderStyle: 'dashed',
+    borderRadius: 14,
+    padding: 12,
+  },
+  uploadBoxDone: {
+    borderColor: '#10b981',
+    borderStyle: 'solid',
+    backgroundColor: '#022c22',
+  },
+  uploadThumb: {
+    width: 44,
+    height: 44,
+    borderRadius: 10,
+    backgroundColor: '#1e293b',
+  },
+  uploadTitle: { color: '#f8fafc', fontWeight: '700', fontSize: 13 },
 });
