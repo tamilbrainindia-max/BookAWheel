@@ -17,6 +17,12 @@ import { Ionicons } from '@expo/vector-icons';
 import * as Location from 'expo-location';
 import { io, Socket } from 'socket.io-client';
 import { API_BASE, apiRequest } from './src/lib/api';
+import {
+  AppUpdateInfo,
+  checkForAppUpdate,
+  CURRENT_BUILD_NUMBER,
+  downloadAppUpdate,
+} from './src/lib/appUpdate';
 
 type BottomTab = 'PASSENGER' | 'NON_PASSENGER' | 'PREBOOK';
 type VehicleGroup = 'PASSENGER' | 'NON_PASSENGER';
@@ -157,6 +163,7 @@ export default function App() {
   const [history, setHistory] = useState<any[]>([]);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [updateInfo, setUpdateInfo] = useState<AppUpdateInfo | null>(null);
   const [driverLiveLoc, setDriverLiveLoc] = useState<{
     lat: number;
     lng: number;
@@ -165,6 +172,32 @@ export default function App() {
   } | null>(null);
 
   const socketRef = useRef<Socket | null>(null);
+
+  useEffect(() => {
+    void checkForAppUpdate('customer').then((info) => {
+      if (info?.hasUpdate) setUpdateInfo(info);
+    });
+  }, []);
+
+  async function handleManualUpdateCheck() {
+    const info = await checkForAppUpdate('customer');
+    if (info?.hasUpdate) {
+      setUpdateInfo(info);
+      Alert.alert(
+        `Update Available (v${info.latestVersion})`,
+        'A newer version of BookAWheel Customer is ready. Download and install now?',
+        [
+          { text: 'Later', style: 'cancel' },
+          { text: 'Download & Upgrade', onPress: () => void downloadAppUpdate(info.downloadUrl) },
+        ]
+      );
+    } else {
+      Alert.alert(
+        'Up to Date',
+        `You are running the latest version (Build #${CURRENT_BUILD_NUMBER || 'Dev'}).`
+      );
+    }
+  }
 
   const currentGroup: VehicleGroup =
     activeTab === 'PREBOOK' ? prebookGroup : activeTab;
@@ -569,6 +602,18 @@ export default function App() {
 
           <TouchableOpacity
             style={styles.iconBtn}
+            onPress={handleManualUpdateCheck}
+            accessibilityLabel="Check for App Update"
+          >
+            <Ionicons
+              name={updateInfo?.hasUpdate ? 'cloud-download' : 'cloud-download-outline'}
+              size={18}
+              color={updateInfo?.hasUpdate ? '#fbbf24' : '#94a3b8'}
+            />
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            style={styles.iconBtn}
             onPress={() => setHistoryOpen(true)}
             accessibilityLabel="Ride History"
           >
@@ -588,6 +633,19 @@ export default function App() {
           </TouchableOpacity>
         </View>
       </View>
+
+      {/* AUTO-UPDATE BANNER (SHOWN AUTOMATICALLY WHEN NEW APK BUILD IS AVAILABLE) */}
+      {updateInfo?.hasUpdate && (
+        <TouchableOpacity
+          style={styles.updateBanner}
+          onPress={() => void downloadAppUpdate(updateInfo.downloadUrl)}
+        >
+          <Ionicons name="arrow-up-circle" size={18} color="#020617" />
+          <Text style={styles.updateBannerText}>
+            New Update v{updateInfo.latestVersion} Ready — Tap to Auto-Download &amp; Upgrade
+          </Text>
+        </TouchableOpacity>
+      )}
 
       <ScrollView
         style={{ flex: 1 }}
@@ -1105,7 +1163,20 @@ export default function App() {
                 <Ionicons name="close-circle" size={26} color="#94a3b8" />
               </TouchableOpacity>
             </View>
-            <ScrollView style={{ maxHeight: 420, marginTop: 10 }}>
+            {/* AUTO-UPDATE BANNER (SHOWN AUTOMATICALLY WHEN NEW APK BUILD IS AVAILABLE) */}
+      {updateInfo?.hasUpdate && (
+        <TouchableOpacity
+          style={styles.updateBanner}
+          onPress={() => void downloadAppUpdate(updateInfo.downloadUrl)}
+        >
+          <Ionicons name="arrow-up-circle" size={18} color="#020617" />
+          <Text style={styles.updateBannerText}>
+            New Update v{updateInfo.latestVersion} Ready — Tap to Auto-Download &amp; Upgrade
+          </Text>
+        </TouchableOpacity>
+      )}
+
+      <ScrollView style={{ maxHeight: 420, marginTop: 10 }}>
               {history.length === 0 ? (
                 <Text style={styles.meta}>No past bookings yet.</Text>
               ) : (
@@ -1205,6 +1276,20 @@ const styles = StyleSheet.create({
     borderColor: '#1e293b',
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  updateBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    backgroundColor: '#f59e0b',
+    paddingVertical: 9,
+    paddingHorizontal: 14,
+  },
+  updateBannerText: {
+    color: '#020617',
+    fontSize: 12,
+    fontWeight: '800',
   },
 
   scrollContent: {

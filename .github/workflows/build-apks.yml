@@ -57,6 +57,7 @@ jobs:
         working-directory: ${{ matrix.app_dir }}
         env:
           EXPO_PUBLIC_API_URL: ${{ github.event.inputs.api_url || 'https://api.bookawheel.com' }}
+          EXPO_PUBLIC_APP_BUILD_ID: ${{ github.run_number }}
           CI: "1"
         run: npx expo prebuild --platform android --clean --no-install
 
@@ -64,6 +65,7 @@ jobs:
         working-directory: ${{ matrix.app_dir }}/android
         env:
           EXPO_PUBLIC_API_URL: ${{ github.event.inputs.api_url || 'https://api.bookawheel.com' }}
+          EXPO_PUBLIC_APP_BUILD_ID: ${{ github.run_number }}
           NODE_ENV: production
         run: |
           chmod +x gradlew
@@ -89,10 +91,20 @@ jobs:
           path: apks
           merge-multiple: true
 
-      - name: Check at least one APK exists
+      - name: Check at least one APK exists & write version.json
         run: |
           ls -lh apks/
           test -n "$(find apks -name '*.apk')"
+          cat <<EOF > apks/version.json
+          {
+            "buildNumber": ${{ github.run_number }},
+            "version": "1.0.${{ github.run_number }}",
+            "updatedAt": "$(date -u +%Y-%m-%dT%H:%M:%SZ)",
+            "customerApkUrl": "https://github.com/tamilbrainindia-max/BookAWheel/releases/latest/download/BookAWheel-Customer.apk",
+            "driverApkUrl": "https://github.com/tamilbrainindia-max/BookAWheel/releases/latest/download/BookAWheel-Driver.apk"
+          }
+          EOF
+          cat apks/version.json
 
       - name: Publish Latest Android APK Release
         uses: softprops/action-gh-release@v2
@@ -100,12 +112,14 @@ jobs:
           tag_name: latest-apk
           name: BookAWheel Android APKs (Live AWS)
           body: |
-            Temporary live-connected Android APKs built directly from GitHub Actions and wired to the live AWS API (`https://api.bookawheel.com`).
+            Live-connected Android APKs (Build #${{ github.run_number }}) built from GitHub Actions and wired to `https://api.bookawheel.com`.
 
             ### Downloads
-            - **BookAWheel-Customer.apk** — Book Auto, Car, Van, JCB & Tractor
-            - **BookAWheel-Driver.apk** — Accept rides, share live GPS, start trips with OTP
+            - **BookAWheel-Customer.apk** — Passenger, Non-Passenger & Pre-Book with Cab seat tiers
+            - **BookAWheel-Driver.apk** — Live GPS, Google Maps navigation, Pre-Bookings & Earnings
 
             > Note: On Android, allow **"Install unknown apps"** for your browser when installing a direct APK.
-          files: apks/*.apk
+          files: |
+            apks/*.apk
+            apks/version.json
           make_latest: true
