@@ -35,6 +35,18 @@ app.use(express.json({ limit: '2mb' }));
 app.use('/uploads', express.static(path.join(process.cwd(), 'uploads')));
 
 app.use(
+  '/api/v1/auth/login',
+  rateLimit({
+    windowMs: 15 * 60 * 1000,
+    max: 10,
+    skipSuccessfulRequests: true,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { error: 'Too many failed login attempts. Please wait 15 minutes and try again.' },
+  })
+);
+
+app.use(
   '/api/',
   rateLimit({
     windowMs: 60 * 1000,

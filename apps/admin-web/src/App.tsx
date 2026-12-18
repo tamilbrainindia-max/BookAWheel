@@ -37,6 +37,14 @@ export function App() {
   >([]);
   const [alertsOpen, setAlertsOpen] = useState(false);
   const [liveToast, setLiveToast] = useState<{ title: string; body: string } | null>(null);
+  const [awsBudget, setAwsBudget] = useState<{
+    limitUsd: number;
+    actualUsd: number;
+    forecastedUsd?: number;
+    percentUsed: number;
+    isWarning: boolean;
+    isExceeded: boolean;
+  } | null>(null);
   const [browserNotifState, setBrowserNotifState] = useState<string>(() =>
     typeof Notification !== 'undefined' ? Notification.permission : 'unsupported'
   );
@@ -68,7 +76,7 @@ export function App() {
 
   async function loadAll() {
     try {
-      const [s, f, d, pb, col, b, c] = await Promise.all([
+      const [s, f, d, pb, col, b, c, bud] = await Promise.all([
         apiFetch<any>('/api/v1/admin/stats'),
         apiFetch<{ fleet: FleetVehicle[] }>('/api/v1/admin/fleet'),
         apiFetch<{ drivers: any[] }>('/api/v1/admin/drivers'),
@@ -76,6 +84,7 @@ export function App() {
         apiFetch<any>('/api/v1/admin/collections'),
         apiFetch<{ bookings: any[] }>('/api/v1/admin/bookings'),
         apiFetch<{ categories: any[] }>('/api/v1/admin/categories'),
+        apiFetch<any>('/api/v1/admin/aws-budget').catch(() => null),
       ]);
       setStats(s);
       setFleet(f.fleet);
@@ -84,6 +93,20 @@ export function App() {
       setCollections(col);
       setBookings(b.bookings);
       setCategories(c.categories);
+      if (bud) {
+        setAwsBudget(bud);
+        if (bud.isExceeded) {
+          pushAdminAlert(
+            '🚨 AWS Monthly Budget Exceeded!',
+            `Current AWS spend is $${bud.actualUsd.toFixed(2)} (limit $${bud.limitUsd.toFixed(2)}). Check AWS Billing immediately.`
+          );
+        } else if (bud.isWarning) {
+          pushAdminAlert(
+            '⚠️ AWS Monthly Budget at 80%+',
+            `Current AWS spend is $${bud.actualUsd.toFixed(2)} of $${bud.limitUsd.toFixed(2)} (${bud.percentUsed}%).`
+          );
+        }
+      }
     } catch (err) {
       setStatusMsg((err as Error).message);
     }
@@ -498,6 +521,43 @@ export function App() {
             );
           })}
         </nav>
+
+        {/* Live AWS Monthly Spend Guardrail Widget */}
+        {awsBudget && (
+          <div
+            className={`mb-3 rounded-xl border p-2.5 text-xs ${
+              awsBudget.isExceeded
+                ? 'border-rose-500 bg-rose-950/50 text-rose-200'
+                : awsBudget.isWarning
+                  ? 'border-amber-500 bg-amber-950/40 text-amber-200'
+                  : 'border-slate-800 bg-slate-950 text-slate-300'
+            }`}
+          >
+            <div className="flex items-center justify-between font-bold">
+              <span>AWS Spend</span>
+              <span className={awsBudget.isExceeded ? 'text-rose-400' : 'text-emerald-400'}>
+                ${awsBudget.actualUsd.toFixed(2)} / ${awsBudget.limitUsd}
+              </span>
+            </div>
+            <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
+              <div
+                className={`h-full ${
+                  awsBudget.isExceeded
+                    ? 'bg-rose-500'
+                    : awsBudget.isWarning
+                      ? 'bg-amber-500'
+                      : 'bg-emerald-500'
+                }`}
+                style={{ width: `${Math.min(100, awsBudget.percentUsed)}%` }}
+              />
+            </div>
+            <div className="mt-1 text-[10px] text-slate-400">
+              {awsBudget.isExceeded
+                ? 'LIMIT EXCEEDED — Check AWS Billing!'
+                : `${awsBudget.percentUsed}% of $${awsBudget.limitUsd}/mo alert limit`}
+            </div>
+          </div>
+        )}
 
         <button
           onClick={() => {

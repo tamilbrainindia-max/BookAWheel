@@ -1,3 +1,4 @@
+import fs from 'fs';
 import { Router } from 'express';
 import { z } from 'zod';
 import { pool } from '../config/db';
@@ -533,6 +534,64 @@ router.patch('/categories/:id', async (req, res, next) => {
     res.json({ category: result.rows[0] });
   } catch (err) {
     next(err);
+  }
+});
+
+// Live AWS Monthly Budget & Spend Alert status (refreshed hourly via free AWS Budgets API)
+router.get('/aws-budget', async (_req, res) => {
+  try {
+    const budgetPath = '/tmp/aws-budget.json';
+    if (!fs.existsSync(budgetPath)) {
+      res.json({
+        configured: true,
+        budgetName: 'BookAWheel-Monthly-20USD',
+        limitUsd: 20,
+        actualUsd: 0,
+        forecastedUsd: 0,
+        percentUsed: 0,
+        isWarning: false,
+        isExceeded: false,
+        updatedAt: null,
+      });
+      return;
+    }
+    const raw = JSON.parse(fs.readFileSync(budgetPath, 'utf-8')) as {
+      Budget?: {
+        BudgetName?: string;
+        BudgetLimit?: { Amount?: string };
+        CalculatedSpend?: {
+          ActualSpend?: { Amount?: string };
+          ForecastedSpend?: { Amount?: string };
+        };
+      };
+      updatedAt?: string;
+    };
+    const b = raw.Budget;
+    const limitUsd = Number(b?.BudgetLimit?.Amount || 20);
+    const actualUsd = Number(b?.CalculatedSpend?.ActualSpend?.Amount || 0);
+    const forecastedUsd = Number(b?.CalculatedSpend?.ForecastedSpend?.Amount || 0);
+    const percentUsed = limitUsd > 0 ? Math.round((actualUsd / limitUsd) * 100) : 0;
+
+    res.json({
+      configured: true,
+      budgetName: b?.BudgetName || 'BookAWheel-Monthly-20USD',
+      limitUsd,
+      actualUsd,
+      forecastedUsd,
+      percentUsed,
+      isWarning: percentUsed >= 80 && actualUsd < limitUsd,
+      isExceeded: actualUsd >= limitUsd,
+      updatedAt: raw.updatedAt || null,
+    });
+  } catch {
+    res.json({
+      configured: false,
+      limitUsd: 20,
+      actualUsd: 0,
+      percentUsed: 0,
+      isWarning: false,
+      isExceeded: false,
+    });
   }
 });
 
