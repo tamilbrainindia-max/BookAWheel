@@ -1,4 +1,4 @@
-export const API_BASE = process.env.EXPO_PUBLIC_API_URL || 'http://192.168.31.166:4500';
+export const API_BASE = process.env.EXPO_PUBLIC_API_URL || 'https://54-206-253-130.sslip.io';
 
 export async function apiRequest<T>(
   path: string,

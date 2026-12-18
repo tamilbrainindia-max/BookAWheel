@@ -18,6 +18,7 @@ import adminRoutes from './routes/admin.routes';
 import mapsRoutes from './routes/maps.routes';
 
 const app = express();
+app.set('trust proxy', 1);
 const server = http.createServer(app);
 
 // Initialize real-time Socket.IO tracking & dispatch server

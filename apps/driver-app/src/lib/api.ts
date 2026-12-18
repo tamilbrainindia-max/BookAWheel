@@ -1,5 +1,5 @@
-// Points to your PC's Wi-Fi LAN IP so your real phone on the same Wi-Fi connects directly
-export const API_BASE = process.env.EXPO_PUBLIC_API_URL || 'http://192.168.31.166:4500';
+// Points to the live AWS HTTPS API by default (override with EXPO_PUBLIC_API_URL for local dev)
+export const API_BASE = process.env.EXPO_PUBLIC_API_URL || 'https://54-206-253-130.sslip.io';
 
 export async function apiRequest<T>(
   path: string,
