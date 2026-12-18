@@ -1,8 +1,10 @@
 import * as Location from 'expo-location';
 import * as TaskManager from 'expo-task-manager';
 import { API_BASE } from './api';
+import { notifyOutsideApp } from './notifications';
 
 export const BACKGROUND_LOCATION_TASK = 'bookawheel-driver-bg-gps';
+const alertedBookingIds = new Set<string>();
 
 interface TrackingContext {
   token: string | null;
@@ -45,6 +47,25 @@ TaskManager.defineTask(BACKGROUND_LOCATION_TASK, async ({ data, error }) => {
       },
       body: JSON.stringify(payload),
     });
+
+    // While online and idle in background, also check for new open requests & alert driver outside the app
+    if (!ctx.bookingId) {
+      const openRes = await fetch(`${API_BASE}/api/v1/bookings/open/available`, {
+        headers: { Authorization: `Bearer ${ctx.token}` },
+      });
+      if (openRes.ok) {
+        const openData = (await openRes.json()) as { bookings?: Array<any> };
+        for (const b of openData.bookings || []) {
+          if (b.id && !alertedBookingIds.has(b.id)) {
+            alertedBookingIds.add(b.id);
+            await notifyOutsideApp(
+              `🚕 New ${b.categoryName || 'Ride'} Request • ₹${b.estimatedFare ?? ''}`,
+              `Pickup: ${b.pickupAddress || 'Nearby location'} — Tap to open BookAWheel Driver`
+            );
+          }
+        }
+      }
+    }
   } catch {
     // Silent retry on next GPS tick
   }

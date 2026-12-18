@@ -29,6 +29,7 @@ import {
   startDriverGpsTracking,
   stopDriverGpsTracking,
 } from './src/lib/locationTask';
+import { initNotifications, notifyOutsideApp } from './src/lib/notifications';
 
 type DriverTab = 'JOBS' | 'PREBOOK' | 'EARNINGS';
 
@@ -192,6 +193,7 @@ export default function App() {
   }
 
   async function loadProfile(authToken: string) {
+    void initNotifications();
     const [me, catRes, earn, hist, open, sched] = await Promise.all([
       apiRequest<any>('/api/v1/auth/me', authToken),
       apiRequest<{ categories: any[] }>('/api/v1/categories', authToken),
@@ -232,6 +234,18 @@ export default function App() {
     socket.on('booking:new_request', (payload: { booking: any }) => {
       setIncomingRequest(payload.booking);
       setActiveTab('JOBS');
+      const b = payload.booking;
+      void notifyOutsideApp(
+        `🚕 New ${b?.categoryName || 'Booking'} Request • ₹${b?.estimatedFare ?? ''}`,
+        `Pickup: ${b?.pickupAddress || 'Nearby'}${b?.workNotes ? ` (${b.workNotes})` : ''}`
+      );
+    });
+
+    socket.on('booking:reminder', (payload: any) => {
+      void notifyOutsideApp(
+        '⏰ Upcoming Pre-Booking in 30 mins',
+        payload?.message || 'Open BookAWheel Driver to prepare for your scheduled pickup.'
+      );
     });
 
     socket.on('booking:updated', (updated: any) => {

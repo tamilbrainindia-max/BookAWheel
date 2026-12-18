@@ -23,6 +23,7 @@ import {
   CURRENT_BUILD_NUMBER,
   downloadAppUpdate,
 } from './src/lib/appUpdate';
+import { initNotifications, notifyOutsideApp } from './src/lib/notifications';
 
 type BottomTab = 'PASSENGER' | 'NON_PASSENGER' | 'PREBOOK';
 type VehicleGroup = 'PASSENGER' | 'NON_PASSENGER';
@@ -172,6 +173,33 @@ export default function App() {
   } | null>(null);
 
   const socketRef = useRef<Socket | null>(null);
+  const lastNotifiedRef = useRef<string>('');
+
+  function notifyBookingStatusChange(b: any) {
+    if (!b?.id || !b?.status) return;
+    const key = `${b.id}:${b.status}`;
+    if (lastNotifiedRef.current === key) return;
+    lastNotifiedRef.current = key;
+
+    if (b.status === 'DRIVER_ASSIGNED') {
+      void notifyOutsideApp(
+        '🚗 Driver Assigned!',
+        `${b.driverName || 'Your driver'} (${b.vehicleRegNumber || b.categoryName || 'BookAWheel'}) is on the way.`
+      );
+    } else if (b.status === 'DRIVER_ARRIVED') {
+      void notifyOutsideApp(
+        '📍 Driver Has Arrived!',
+        `${b.driverName || 'Your driver'} is at your pickup. Share OTP ${b.startOtp || ''} to start.`
+      );
+    } else if (b.status === 'IN_PROGRESS') {
+      void notifyOutsideApp('✅ Trip / Work Started', 'Live GPS tracking is now active on BookAWheel.');
+    } else if (b.status === 'COMPLETED') {
+      void notifyOutsideApp(
+        '🏁 Trip Completed',
+        `Final Fare: ₹${b.finalFare ?? b.estimatedFare}. Thank you for riding with BookAWheel!`
+      );
+    }
+  }
 
   useEffect(() => {
     void checkForAppUpdate('customer').then((info) => {
@@ -305,6 +333,7 @@ export default function App() {
   async function initAfterAuth(authToken: string, userName: string) {
     setToken(authToken);
     setCustomerName(userName);
+    void initNotifications();
 
     const catRes = await apiRequest<{ categories: any[] }>('/api/v1/categories', authToken);
     setCategories(catRes.categories);
@@ -363,9 +392,11 @@ export default function App() {
     });
 
     socket.on('booking:updated', (updated: any) => {
-      setActiveBooking((prev: any) =>
-        prev && prev.id === updated.id ? { ...prev, ...updated } : updated
-      );
+      setActiveBooking((prev: any) => {
+        const merged = prev && prev.id === updated.id ? { ...prev, ...updated } : updated;
+        notifyBookingStatusChange(merged);
+        return merged;
+      });
     });
 
     socket.on('booking:driver_location', (loc: any) => {
@@ -392,9 +423,11 @@ export default function App() {
       try {
         const res = await apiRequest<{ booking: any }>(`/api/v1/bookings/${bookingId}`, token);
         if (res.booking) {
-          setActiveBooking((prev: any) =>
-            prev && prev.id === res.booking.id ? { ...prev, ...res.booking } : prev
-          );
+          setActiveBooking((prev: any) => {
+            const merged = prev && prev.id === res.booking.id ? { ...prev, ...res.booking } : prev;
+            if (merged) notifyBookingStatusChange(merged);
+            return merged;
+          });
           if (['COMPLETED', 'PAID', 'CANCELLED'].includes(res.booking.status)) {
             const histRes = await apiRequest<{ bookings: any[] }>('/api/v1/bookings', token).catch(
               () => null

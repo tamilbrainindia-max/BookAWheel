@@ -12,8 +12,21 @@
         "foregroundImage": "./assets/icon.png",
         "backgroundColor": "#020617"
       },
-      "permissions": ["ACCESS_COARSE_LOCATION", "ACCESS_FINE_LOCATION"]
+      "permissions": [
+        "ACCESS_COARSE_LOCATION",
+        "ACCESS_FINE_LOCATION",
+        "POST_NOTIFICATIONS",
+        "VIBRATE"
+      ]
     },
+    "plugins": [
+      [
+        "expo-notifications",
+        {
+          "color": "#f59e0b"
+        }
+      ]
+    ],
     "ios": {
       "bundleIdentifier": "com.bookawheel.customer",
       "infoPlist": {
