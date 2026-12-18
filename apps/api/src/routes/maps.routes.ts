@@ -26,41 +26,56 @@ router.get('/search', async (req, res, next) => {
       return;
     }
 
-    // 1. Google Places Text Search (auto-activated when GOOGLE_MAPS_API_KEY is set)
+    // 1. Google Places API (New) Text Search (auto-activated when GOOGLE_MAPS_API_KEY is set)
     if (env.GOOGLE_MAPS_API_KEY) {
       try {
-        const params = new URLSearchParams({
-          query: q,
-          region: 'in',
-          key: env.GOOGLE_MAPS_API_KEY,
-        });
+        const body: Record<string, unknown> = {
+          textQuery: q,
+          regionCode: 'IN',
+          maxResultCount: 5,
+        };
         if (lat !== undefined && lng !== undefined && !Number.isNaN(lat) && !Number.isNaN(lng)) {
-          params.set('location', `${lat},${lng}`);
-          params.set('radius', '35000');
+          body.locationBias = {
+            circle: {
+              center: { latitude: lat, longitude: lng },
+              radius: 35000,
+            },
+          };
         }
-        const gRes = await fetch(
-          `https://maps.googleapis.com/maps/api/place/textsearch/json?${params.toString()}`
-        );
+        const gRes = await fetch('https://places.googleapis.com/v1/places:searchText', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Goog-Api-Key': env.GOOGLE_MAPS_API_KEY,
+            'X-Goog-FieldMask': 'places.displayName,places.formattedAddress,places.location',
+          },
+          body: JSON.stringify(body),
+        });
         if (gRes.ok) {
           const data = (await gRes.json()) as {
-            status: string;
-            results?: Array<{
-              name: string;
-              formatted_address: string;
-              geometry: { location: { lat: number; lng: number } };
+            places?: Array<{
+              displayName?: { text?: string };
+              formattedAddress?: string;
+              location?: { latitude: number; longitude: number };
             }>;
           };
-          if (data.status === 'OK' && data.results && data.results.length > 0) {
-            const results: PlaceResult[] = data.results.slice(0, 5).map((r) => ({
-              displayName: r.formatted_address.includes(r.name)
-                ? r.formatted_address
-                : `${r.name}, ${r.formatted_address}`,
-              lat: r.geometry.location.lat,
-              lng: r.geometry.location.lng,
-              provider: 'google',
-            }));
-            res.json({ results, provider: 'google' });
-            return;
+          if (data.places && data.places.length > 0) {
+            const results: PlaceResult[] = data.places
+              .filter((p) => p.location)
+              .map((p) => {
+                const name = p.displayName?.text || '';
+                const addr = p.formattedAddress || '';
+                return {
+                  displayName: name && !addr.includes(name) ? `${name}, ${addr}` : addr || name,
+                  lat: p.location!.latitude,
+                  lng: p.location!.longitude,
+                  provider: 'google',
+                };
+              });
+            if (results.length > 0) {
+              res.json({ results, provider: 'google' });
+              return;
+            }
           }
         }
       } catch {

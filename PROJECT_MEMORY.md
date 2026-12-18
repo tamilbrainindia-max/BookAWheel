@@ -47,4 +47,7 @@
 6. **Meta WhatsApp Cloud API Login OTP (Pluggable, ₹0 Dev Mock Today):**
    - Endpoints: `POST /api/v1/auth/request-otp` & `POST /api/v1/auth/verify-otp` (Redis-backed 5-min TTL, 30s cooldown, max 5 attempts).
    - Udyam MSME Registration: `UDYAM-TN-18-0116620` (`BOOKAWHEEL`, Proprietary, Services, NIC `62099`).
+   - Meta Business Portfolio: `Bookawheel` (Business ID: `957209574025843`, Business Verification submitted & **In review**).
+   - Meta Developer App: `BAW Rentals` (App ID: `3118406735217794`, WhatsApp Cloud API).
+   - Official Landing Page: `https://tamilbrainindia-max.github.io/BookAWheel/` (`docs/index.html`).
    - Once Meta approves, paste `WHATSAPP_PHONE_NUMBER_ID`, `WHATSAPP_ACCESS_TOKEN`, and `WHATSAPP_OTP_TEMPLATE_NAME` into `apps/api/.env`.
