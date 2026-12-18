@@ -15,11 +15,14 @@ CREATE TABLE IF NOT EXISTS users (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
--- Vehicle Categories (Auto, Car, Van, JCB, Lorry, etc.)
+-- Vehicle Categories (Passenger: Auto, Mini, Sedan, SUV, Van | Non-Passenger: Load Auto, Tempo, Lorry, Tractor, JCB)
 CREATE TABLE IF NOT EXISTS vehicle_categories (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   slug VARCHAR(60) UNIQUE NOT NULL,
   name VARCHAR(100) NOT NULL,
+  vehicle_group VARCHAR(20) NOT NULL DEFAULT 'PASSENGER' CHECK (vehicle_group IN ('PASSENGER', 'NON_PASSENGER')),
+  capacity_label VARCHAR(60) NOT NULL DEFAULT '',
+  sort_order INTEGER NOT NULL DEFAULT 10,
   booking_mode VARCHAR(30) NOT NULL CHECK (booking_mode IN ('POINT_TO_POINT', 'PACKAGE', 'HOURLY_SITE')),
   base_fare NUMERIC(10, 2) NOT NULL DEFAULT 0,
   per_km_rate NUMERIC(10, 2) NOT NULL DEFAULT 0,

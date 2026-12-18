@@ -786,11 +786,24 @@ export function DriverWebApp({ onBackToAdmin }: { onBackToAdmin: () => void }) {
                   onChange={(e) => setSelectedCatId(e.target.value)}
                   className="w-full rounded-lg border border-slate-700 bg-slate-800 px-3 py-2 text-sm text-white"
                 >
-                  {categories.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.name} ({c.bookingMode})
-                    </option>
-                  ))}
+                  <optgroup label="Passenger Vehicles">
+                    {categories
+                      .filter((c) => (c.vehicleGroup || 'PASSENGER') === 'PASSENGER')
+                      .map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.name} {c.capacityLabel ? `(${c.capacityLabel})` : ''}
+                        </option>
+                      ))}
+                  </optgroup>
+                  <optgroup label="Non-Passenger (Goods & Heavy)">
+                    {categories
+                      .filter((c) => c.vehicleGroup === 'NON_PASSENGER')
+                      .map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.name} {c.capacityLabel ? `(${c.capacityLabel})` : ''}
+                        </option>
+                      ))}
+                  </optgroup>
                 </select>
                 <input
                   value={licenseNo}

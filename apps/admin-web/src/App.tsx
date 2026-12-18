@@ -40,6 +40,18 @@ export function App() {
   const [collections, setCollections] = useState<any>(null);
   const [bookings, setBookings] = useState<any[]>([]);
   const [categories, setCategories] = useState<any[]>([]);
+  const [catFilter, setCatFilter] = useState<'ALL' | 'PASSENGER' | 'NON_PASSENGER'>('ALL');
+  const [newCat, setNewCat] = useState({
+    name: '',
+    vehicleGroup: 'PASSENGER' as 'PASSENGER' | 'NON_PASSENGER',
+    capacityLabel: '',
+    bookingMode: 'POINT_TO_POINT' as 'POINT_TO_POINT' | 'PACKAGE' | 'HOURLY_SITE',
+    baseFare: '100',
+    perKmRate: '20',
+    perHourRate: '0',
+    mobilizationFee: '0',
+    commissionPct: '10',
+  });
   const [approvalChoice, setApprovalChoice] = useState<
     Record<string, { billingModel: 'COMMISSION' | 'SUBSCRIPTION'; creditLimit: string; days: string }>
   >({});
@@ -54,7 +66,7 @@ export function App() {
         apiFetch<{ prebookings: any[] }>('/api/v1/admin/prebookings'),
         apiFetch<any>('/api/v1/admin/collections'),
         apiFetch<{ bookings: any[] }>('/api/v1/admin/bookings'),
-        apiFetch<{ categories: any[] }>('/api/v1/categories'),
+        apiFetch<{ categories: any[] }>('/api/v1/admin/categories'),
       ]);
       setStats(s);
       setFleet(f.fleet);
@@ -197,9 +209,41 @@ export function App() {
         perHourRate: Number(cat.perHourRate),
         mobilizationFee: Number(cat.mobilizationFee),
         commissionPct: Number(cat.commissionPct),
+        isActive: Boolean(cat.isActive),
       }),
     });
-    setStatusMsg(`Saved pricing for ${cat.name}`);
+    setStatusMsg(`Saved ${cat.name}`);
+    void loadAll();
+  }
+
+  async function toggleCategoryActive(cat: any) {
+    await apiFetch(`/api/v1/admin/categories/${cat.id}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ isActive: !cat.isActive }),
+    });
+    setStatusMsg(`${cat.name} is now ${!cat.isActive ? 'ACTIVE' : 'HIDDEN'}`);
+    void loadAll();
+  }
+
+  async function createNewCategory(e: FormEvent) {
+    e.preventDefault();
+    if (!newCat.name.trim()) return;
+    await apiFetch('/api/v1/admin/categories', {
+      method: 'POST',
+      body: JSON.stringify({
+        name: newCat.name.trim(),
+        vehicleGroup: newCat.vehicleGroup,
+        capacityLabel: newCat.capacityLabel.trim(),
+        bookingMode: newCat.bookingMode,
+        baseFare: Number(newCat.baseFare) || 0,
+        perKmRate: Number(newCat.perKmRate) || 0,
+        perHourRate: Number(newCat.perHourRate) || 0,
+        mobilizationFee: Number(newCat.mobilizationFee) || 0,
+        commissionPct: Number(newCat.commissionPct) || 10,
+      }),
+    });
+    setNewCat({ ...newCat, name: '', capacityLabel: '' });
+    setStatusMsg(`Added vehicle category "${newCat.name}"`);
     void loadAll();
   }
 
@@ -808,47 +852,156 @@ export function App() {
         )}
 
         {tab === 'pricing' && (
-          <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-            {categories.map((cat, idx) => (
-              <div key={cat.id} className="rounded-xl border border-slate-800 bg-slate-900 p-5">
-                <div className="mb-3 flex items-center justify-between">
-                  <div>
-                    <h3 className="font-bold text-white">{cat.name}</h3>
-                    <span className="text-xs text-amber-400">{cat.bookingMode}</span>
-                  </div>
+          <div className="space-y-6">
+            {/* Filter by Passenger vs Non-Passenger */}
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex gap-2 rounded-lg border border-slate-800 bg-slate-900 p-1 text-xs">
+                {[
+                  { id: 'ALL', label: `All (${categories.length})` },
+                  {
+                    id: 'PASSENGER',
+                    label: `Passenger (${categories.filter((c) => c.vehicleGroup === 'PASSENGER').length})`,
+                  },
+                  {
+                    id: 'NON_PASSENGER',
+                    label: `Non-Passenger (${categories.filter((c) => c.vehicleGroup === 'NON_PASSENGER').length})`,
+                  },
+                ].map((f) => (
                   <button
-                    onClick={() => void updatePricing(cat)}
-                    className="rounded-lg bg-amber-500 px-3 py-1.5 text-xs font-semibold text-slate-950 hover:bg-amber-400"
+                    key={f.id}
+                    onClick={() => setCatFilter(f.id as any)}
+                    className={`rounded-md px-3 py-1.5 font-semibold ${
+                      catFilter === f.id
+                        ? 'bg-amber-500 text-slate-950'
+                        : 'text-slate-400 hover:text-white'
+                    }`}
                   >
-                    Save
+                    {f.label}
                   </button>
-                </div>
-
-                <div className="grid grid-cols-2 gap-3 text-xs">
-                  {[
-                    { key: 'baseFare', label: 'Base Fare (₹)' },
-                    { key: 'perKmRate', label: 'Per Km (₹)' },
-                    { key: 'perHourRate', label: 'Per Hour (₹)' },
-                    { key: 'mobilizationFee', label: 'Mobilization (₹)' },
-                    { key: 'commissionPct', label: 'Commission (%)' },
-                  ].map((f) => (
-                    <label key={f.key} className="block">
-                      <span className="text-slate-400">{f.label}</span>
-                      <input
-                        type="number"
-                        value={cat[f.key]}
-                        onChange={(e) => {
-                          const updated = [...categories];
-                          updated[idx] = { ...updated[idx], [f.key]: e.target.value };
-                          setCategories(updated);
-                        }}
-                        className="mt-1 w-full rounded border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-white"
-                      />
-                    </label>
-                  ))}
-                </div>
+                ))}
               </div>
-            ))}
+            </div>
+
+            {/* Add New Vehicle Type Form */}
+            <form
+              onSubmit={createNewCategory}
+              className="grid grid-cols-2 gap-3 rounded-xl border border-slate-800 bg-slate-900 p-4 text-xs md:grid-cols-6"
+            >
+              <input
+                required
+                placeholder="Vehicle Name (e.g. Innova Crysta / Crane)"
+                value={newCat.name}
+                onChange={(e) => setNewCat({ ...newCat, name: e.target.value })}
+                className="col-span-2 rounded border border-slate-700 bg-slate-800 px-2.5 py-2 text-white"
+              />
+              <select
+                value={newCat.vehicleGroup}
+                onChange={(e) => setNewCat({ ...newCat, vehicleGroup: e.target.value as any })}
+                className="rounded border border-slate-700 bg-slate-800 px-2 py-2 text-white"
+              >
+                <option value="PASSENGER">Passenger</option>
+                <option value="NON_PASSENGER">Non-Passenger</option>
+              </select>
+              <select
+                value={newCat.bookingMode}
+                onChange={(e) => setNewCat({ ...newCat, bookingMode: e.target.value as any })}
+                className="rounded border border-slate-700 bg-slate-800 px-2 py-2 text-white"
+              >
+                <option value="POINT_TO_POINT">Point-to-Point</option>
+                <option value="PACKAGE">Package</option>
+                <option value="HOURLY_SITE">Hourly Site</option>
+              </select>
+              <input
+                placeholder="Capacity (e.g. 7 Seater / 5 Ton)"
+                value={newCat.capacityLabel}
+                onChange={(e) => setNewCat({ ...newCat, capacityLabel: e.target.value })}
+                className="rounded border border-slate-700 bg-slate-800 px-2.5 py-2 text-white"
+              />
+              <button
+                type="submit"
+                className="rounded-lg bg-emerald-600 px-3 py-2 font-bold text-white hover:bg-emerald-500"
+              >
+                + Add Vehicle
+              </button>
+            </form>
+
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+              {categories
+                .filter((cat) => catFilter === 'ALL' || cat.vehicleGroup === catFilter)
+                .map((cat) => {
+                  const idx = categories.findIndex((c) => c.id === cat.id);
+                  return (
+                    <div
+                      key={cat.id}
+                      className={`rounded-xl border bg-slate-900 p-5 ${
+                        cat.isActive ? 'border-slate-800' : 'border-rose-500/40 opacity-65'
+                      }`}
+                    >
+                      <div className="mb-3 flex items-center justify-between gap-2">
+                        <div>
+                          <div className="flex items-center gap-2">
+                            <h3 className="font-bold text-white">{cat.name}</h3>
+                            <span
+                              className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                                cat.vehicleGroup === 'NON_PASSENGER'
+                                  ? 'bg-sky-500/20 text-sky-300'
+                                  : 'bg-amber-500/20 text-amber-300'
+                              }`}
+                            >
+                              {cat.vehicleGroup}
+                            </span>
+                          </div>
+                          <span className="text-xs text-slate-400">
+                            {cat.capacityLabel} • {cat.bookingMode}
+                          </span>
+                        </div>
+                        <div className="flex gap-1.5">
+                          <button
+                            onClick={() => void toggleCategoryActive(cat)}
+                            className={`rounded-lg px-2.5 py-1.5 text-xs font-semibold ${
+                              cat.isActive
+                                ? 'bg-slate-800 text-emerald-400 hover:bg-slate-700'
+                                : 'bg-rose-600/30 text-rose-300 hover:bg-rose-600/50'
+                            }`}
+                          >
+                            {cat.isActive ? 'Active' : 'Hidden'}
+                          </button>
+                          <button
+                            onClick={() => void updatePricing(cat)}
+                            className="rounded-lg bg-amber-500 px-3 py-1.5 text-xs font-semibold text-slate-950 hover:bg-amber-400"
+                          >
+                            Save
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-3 text-xs">
+                        {[
+                          { key: 'baseFare', label: 'Base Fare (₹)' },
+                          { key: 'perKmRate', label: 'Per Km (₹)' },
+                          { key: 'perHourRate', label: 'Per Hour (₹)' },
+                          { key: 'mobilizationFee', label: 'Mobilization (₹)' },
+                          { key: 'commissionPct', label: 'Commission (%)' },
+                        ].map((f) => (
+                          <label key={f.key} className="block">
+                            <span className="text-slate-400">{f.label}</span>
+                            <input
+                              type="number"
+                              value={cat[f.key]}
+                              onChange={(e) => {
+                                const updated = [...categories];
+                                updated[idx] = { ...updated[idx], [f.key]: e.target.value };
+                                setCategories(updated);
+                              }}
+                              className="mt-1 w-full rounded border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-white"
+                            />
+                          </label>
+                        ))}
+                      </div>
+                    </div>
+                  );
+                })}
+            </div>
           </div>
         )}
       </main>

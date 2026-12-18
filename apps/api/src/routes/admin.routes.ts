@@ -402,8 +402,89 @@ router.post('/prebookings/run-reminders', async (_req, res, next) => {
   }
 });
 
-// Update category pricing
+// List ALL vehicle categories (including inactive) for Admin management
+router.get('/categories', async (_req, res, next) => {
+  try {
+    const result = await pool.query(
+      `SELECT id, slug, name,
+              vehicle_group AS "vehicleGroup",
+              capacity_label AS "capacityLabel",
+              sort_order AS "sortOrder",
+              booking_mode AS "bookingMode",
+              base_fare::float AS "baseFare",
+              per_km_rate::float AS "perKmRate",
+              per_min_rate::float AS "perMinRate",
+              per_hour_rate::float AS "perHourRate",
+              min_hours::float AS "minHours",
+              mobilization_fee::float AS "mobilizationFee",
+              commission_pct::float AS "commissionPct",
+              search_radius_km::float AS "searchRadiusKm",
+              icon, description, is_active AS "isActive"
+       FROM vehicle_categories
+       ORDER BY vehicle_group DESC, sort_order ASC, name ASC`
+    );
+    res.json({ categories: result.rows });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Create a brand-new vehicle category (Passenger or Non-Passenger) from Admin Panel
+const createCategorySchema = z.object({
+  name: z.string().min(2).max(100),
+  slug: z.string().min(2).max(60).optional(),
+  vehicleGroup: z.enum(['PASSENGER', 'NON_PASSENGER']),
+  capacityLabel: z.string().max(60).default(''),
+  bookingMode: z.enum(['POINT_TO_POINT', 'PACKAGE', 'HOURLY_SITE']),
+  baseFare: z.number().min(0).default(0),
+  perKmRate: z.number().min(0).default(0),
+  perMinRate: z.number().min(0).default(1),
+  perHourRate: z.number().min(0).default(0),
+  minHours: z.number().min(0.5).default(1),
+  mobilizationFee: z.number().min(0).default(0),
+  commissionPct: z.number().min(0).max(50).default(10),
+  description: z.string().max(300).default(''),
+});
+
+router.post('/categories', async (req, res, next) => {
+  try {
+    const body = createCategorySchema.parse(req.body);
+    const slug = (body.slug || body.name)
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-|-$/g, '');
+
+    const result = await pool.query(
+      `INSERT INTO vehicle_categories
+       (slug, name, vehicle_group, capacity_label, booking_mode, base_fare, per_km_rate, per_min_rate, per_hour_rate, min_hours, mobilization_fee, commission_pct, description)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
+       RETURNING *`,
+      [
+        slug,
+        body.name,
+        body.vehicleGroup,
+        body.capacityLabel,
+        body.bookingMode,
+        body.baseFare,
+        body.perKmRate,
+        body.perMinRate,
+        body.perHourRate,
+        body.minHours,
+        body.mobilizationFee,
+        body.commissionPct,
+        body.description,
+      ]
+    );
+    res.status(201).json({ category: result.rows[0] });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Update category pricing & active toggle
 const updateCategorySchema = z.object({
+  vehicleGroup: z.enum(['PASSENGER', 'NON_PASSENGER']).optional(),
+  capacityLabel: z.string().max(60).optional(),
   baseFare: z.number().min(0).optional(),
   perKmRate: z.number().min(0).optional(),
   perMinRate: z.number().min(0).optional(),
@@ -419,18 +500,22 @@ router.patch('/categories/:id', async (req, res, next) => {
     const body = updateCategorySchema.parse(req.body);
     const result = await pool.query(
       `UPDATE vehicle_categories
-       SET base_fare = COALESCE($2, base_fare),
-           per_km_rate = COALESCE($3, per_km_rate),
-           per_min_rate = COALESCE($4, per_min_rate),
-           per_hour_rate = COALESCE($5, per_hour_rate),
-           min_hours = COALESCE($6, min_hours),
-           mobilization_fee = COALESCE($7, mobilization_fee),
-           commission_pct = COALESCE($8, commission_pct),
-           is_active = COALESCE($9, is_active)
+       SET vehicle_group = COALESCE($2, vehicle_group),
+           capacity_label = COALESCE($3, capacity_label),
+           base_fare = COALESCE($4, base_fare),
+           per_km_rate = COALESCE($5, per_km_rate),
+           per_min_rate = COALESCE($6, per_min_rate),
+           per_hour_rate = COALESCE($7, per_hour_rate),
+           min_hours = COALESCE($8, min_hours),
+           mobilization_fee = COALESCE($9, mobilization_fee),
+           commission_pct = COALESCE($10, commission_pct),
+           is_active = COALESCE($11, is_active)
        WHERE id = $1
        RETURNING *`,
       [
         req.params.id,
+        body.vehicleGroup ?? null,
+        body.capacityLabel ?? null,
         body.baseFare ?? null,
         body.perKmRate ?? null,
         body.perMinRate ?? null,

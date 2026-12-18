@@ -7,10 +7,21 @@ import { findNearbyDrivers } from '../services/tracking.service';
 
 const router = Router();
 
-router.get('/', async (_req, res, next) => {
+router.get('/', async (req, res, next) => {
   try {
+    const group = req.query.group as string | undefined;
+    const params: unknown[] = [];
+    let where = 'WHERE is_active = TRUE';
+    if (group === 'PASSENGER' || group === 'NON_PASSENGER') {
+      params.push(group);
+      where += ` AND vehicle_group = $1`;
+    }
     const result = await pool.query(
-      `SELECT id, slug, name, booking_mode AS "bookingMode",
+      `SELECT id, slug, name,
+              vehicle_group AS "vehicleGroup",
+              capacity_label AS "capacityLabel",
+              sort_order AS "sortOrder",
+              booking_mode AS "bookingMode",
               base_fare::float AS "baseFare",
               per_km_rate::float AS "perKmRate",
               per_min_rate::float AS "perMinRate",
@@ -21,8 +32,9 @@ router.get('/', async (_req, res, next) => {
               search_radius_km::float AS "searchRadiusKm",
               icon, description, is_active AS "isActive"
        FROM vehicle_categories
-       WHERE is_active = TRUE
-       ORDER BY base_fare ASC, per_hour_rate ASC`
+       ${where}
+       ORDER BY vehicle_group DESC, sort_order ASC, name ASC`,
+      params
     );
     res.json({ categories: result.rows });
   } catch (err) {

@@ -33,6 +33,7 @@ export function CustomerWebApp({ onBackToAdmin }: { onBackToAdmin: () => void })
   const [msg, setMsg] = useState('');
 
   const [categories, setCategories] = useState<any[]>([]);
+  const [vehicleGroup, setVehicleGroup] = useState<'PASSENGER' | 'NON_PASSENGER'>('PASSENGER');
   const [selectedCat, setSelectedCat] = useState<any>(null);
   const [pickupAddress, setPickupAddress] = useState('My Current Location');
   const [pickupCoords, setPickupCoords] = useState({ lat: 13.0827, lng: 80.2707 });
@@ -88,7 +89,10 @@ export function CustomerWebApp({ onBackToAdmin }: { onBackToAdmin: () => void })
 
     const catRes = await customerFetch<{ categories: any[] }>('/api/v1/categories', authToken);
     setCategories(catRes.categories);
-    if (catRes.categories.length > 0) setSelectedCat(catRes.categories[0]);
+    const firstPass =
+      catRes.categories.find((c) => (c.vehicleGroup || 'PASSENGER') === 'PASSENGER') ||
+      catRes.categories[0];
+    if (firstPass) setSelectedCat(firstPass);
 
     await loadHistory(authToken);
 
@@ -747,58 +751,79 @@ export function CustomerWebApp({ onBackToAdmin }: { onBackToAdmin: () => void })
             ) : (
               <>
 
-            <div className="grid grid-cols-2 gap-2">
-              {categories.map((cat) => {
-                const active = selectedCat?.id === cat.id;
-                async function handleMapTap(coords: { lat: number; lng: number }) {
-    const label = `Pinned (${coords.lat.toFixed(5)}, ${coords.lng.toFixed(5)})`;
-    if (mapPinMode === 'pickup' || isHourly) {
-      setPickupCoords(coords);
-      setPickupAddress(label);
-    } else {
-      setDropCoords(coords);
-      setDropAddress(label);
-    }
-    setEstimate(null);
-    // Hybrid reverse-geocode via backend (Google when key set, else free OSM)
-    try {
-      const geo = await customerFetch<{ address?: string }>(
-        `/api/v1/maps/reverse?lat=${coords.lat}&lng=${coords.lng}`,
-        token
-      );
-      if (geo?.address) {
-        if (mapPinMode === 'pickup' || isHourly) setPickupAddress(geo.address);
-        else setDropAddress(geo.address);
-      }
-    } catch {
-      // Keep exact GPS coordinates label
-    }
-  }
+            {/* Tap 1: Big Passenger vs Non-Passenger (Goods & Heavy) Switch */}
+            <div className="grid grid-cols-2 gap-2 rounded-xl border border-slate-800 bg-slate-900 p-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setVehicleGroup('PASSENGER');
+                  const first = categories.find(
+                    (c) => (c.vehicleGroup || 'PASSENGER') === 'PASSENGER'
+                  );
+                  if (first) setSelectedCat(first);
+                  setEstimate(null);
+                }}
+                className={`rounded-lg py-2.5 text-xs font-extrabold transition ${
+                  vehicleGroup === 'PASSENGER'
+                    ? 'bg-amber-500 text-slate-950 shadow'
+                    : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                🚗 Passenger Rides
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setVehicleGroup('NON_PASSENGER');
+                  const first = categories.find((c) => c.vehicleGroup === 'NON_PASSENGER');
+                  if (first) setSelectedCat(first);
+                  setEstimate(null);
+                }}
+                className={`rounded-lg py-2.5 text-xs font-extrabold transition ${
+                  vehicleGroup === 'NON_PASSENGER'
+                    ? 'bg-sky-400 text-slate-950 shadow'
+                    : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                🚜 Goods &amp; Heavy
+              </button>
+            </div>
 
-  return (
-                  <button
-                    key={cat.id}
-                    onClick={() => {
-                      setSelectedCat(cat);
-                      setEstimate(null);
-                    }}
-                    className={`rounded-xl border p-3 text-left transition ${
-                      active
-                        ? 'border-amber-500 bg-amber-500/15 text-white'
-                        : 'border-slate-800 bg-slate-900 text-slate-300 hover:border-slate-700'
-                    }`}
-                  >
-                    <div className="flex items-center gap-1.5 text-xs font-bold">
-                      <Car className="h-3.5 w-3.5 text-amber-400" /> {cat.name}
-                    </div>
-                    <div className="mt-1 text-[11px] text-slate-400">
-                      {cat.bookingMode === 'HOURLY_SITE'
-                        ? `₹${cat.perHourRate}/hr + ₹${cat.mobilizationFee} mob.`
-                        : `Base ₹${cat.baseFare} • ₹${cat.perKmRate}/km`}
-                    </div>
-                  </button>
-                );
-              })}
+            {/* Tap 2: Filtered Vehicle Cards (5 clean cards per group!) */}
+            <div className="grid grid-cols-2 gap-2">
+              {categories
+                .filter((cat) => (cat.vehicleGroup || 'PASSENGER') === vehicleGroup)
+                .map((cat) => {
+                  const active = selectedCat?.id === cat.id;
+                  return (
+                    <button
+                      key={cat.id}
+                      onClick={() => {
+                        setSelectedCat(cat);
+                        setEstimate(null);
+                      }}
+                      className={`rounded-xl border p-3 text-left transition ${
+                        active
+                          ? 'border-amber-500 bg-amber-500/15 text-white'
+                          : 'border-slate-800 bg-slate-900 text-slate-300 hover:border-slate-700'
+                      }`}
+                    >
+                      <div className="flex items-center gap-1.5 text-xs font-bold">
+                        <Car className="h-3.5 w-3.5 text-amber-400" /> {cat.name}
+                      </div>
+                      {cat.capacityLabel && (
+                        <div className="mt-0.5 text-[10px] font-semibold text-sky-400">
+                          {cat.capacityLabel}
+                        </div>
+                      )}
+                      <div className="mt-1 text-[11px] text-slate-400">
+                        {cat.bookingMode === 'HOURLY_SITE'
+                          ? `₹${cat.perHourRate}/hr + ₹${cat.mobilizationFee} mob.`
+                          : `Base ₹${cat.baseFare} • ₹${cat.perKmRate}/km`}
+                      </div>
+                    </button>
+                  );
+                })}
             </div>
 
             <div className="space-y-3 rounded-2xl border border-slate-800 bg-slate-900 p-5">

@@ -3,6 +3,7 @@ export type UserRole = 'CUSTOMER' | 'DRIVER' | 'ADMIN';
 export type KycStatus = 'PENDING' | 'APPROVED' | 'REJECTED';
 
 export type BookingMode = 'POINT_TO_POINT' | 'PACKAGE' | 'HOURLY_SITE';
+export type VehicleGroup = 'PASSENGER' | 'NON_PASSENGER';
 
 export type BookingStatus =
   | 'SCHEDULED'
@@ -30,6 +31,9 @@ export interface VehicleCategoryDTO {
   id: string;
   slug: string;
   name: string;
+  vehicleGroup: VehicleGroup;
+  capacityLabel: string;
+  sortOrder: number;
   bookingMode: BookingMode;
   baseFare: number;
   perKmRate: number;
