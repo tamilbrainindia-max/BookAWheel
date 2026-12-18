@@ -1,8 +1,11 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
+  Modal,
+  Platform,
   SafeAreaView,
   ScrollView,
+  StatusBar as RNStatusBar,
   StyleSheet,
   Text,
   TextInput,
@@ -10,9 +13,110 @@ import {
   View,
 } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
+import { Ionicons } from '@expo/vector-icons';
 import * as Location from 'expo-location';
 import { io, Socket } from 'socket.io-client';
 import { API_BASE, apiRequest } from './src/lib/api';
+
+type BottomTab = 'PASSENGER' | 'NON_PASSENGER' | 'PREBOOK';
+type VehicleGroup = 'PASSENGER' | 'NON_PASSENGER';
+
+interface CabTier {
+  id: 'mini' | 'sedan' | 'suv';
+  name: string;
+  seats: string;
+  badge: string;
+  desc: string;
+  multiplier: number;
+  baseHint: string;
+  icon: keyof typeof Ionicons.glyphMap;
+}
+
+const CAB_TIERS: CabTier[] = [
+  {
+    id: 'mini',
+    name: 'Mini Hatchback',
+    seats: '4 Seats',
+    badge: 'AC • Budget',
+    desc: 'Swift, WagonR or similar for quick town rides',
+    multiplier: 1.0,
+    baseHint: '₹80 base • ₹18/km',
+    icon: 'car-outline',
+  },
+  {
+    id: 'sedan',
+    name: 'Prime Sedan',
+    seats: '4 Seats',
+    badge: 'AC • Extra Boot',
+    desc: 'Dzire, Etios or similar for railway & airport drops',
+    multiplier: 1.15,
+    baseHint: '₹95 base • ₹21/km',
+    icon: 'car-sport-outline',
+  },
+  {
+    id: 'suv',
+    name: 'Family SUV',
+    seats: '7 Seats',
+    badge: 'AC • Spacious',
+    desc: 'Innova, Ertiga or similar for family & outstation',
+    multiplier: 1.45,
+    baseHint: '₹120 base • ₹26/km',
+    icon: 'bus-outline',
+  },
+];
+
+const HOUR_PRESETS = ['1', '2', '4', '8'];
+
+const SCHEDULE_DAYS = [
+  { label: 'Today', offsetDays: 0 },
+  { label: 'Tomorrow', offsetDays: 1 },
+  { label: 'In 2 Days', offsetDays: 2 },
+];
+
+const SCHEDULE_TIMES = [
+  { label: '06:00 AM', hour: 6, minute: 0 },
+  { label: '08:00 AM', hour: 8, minute: 0 },
+  { label: '10:30 AM', hour: 10, minute: 30 },
+  { label: '02:00 PM', hour: 14, minute: 0 },
+  { label: '05:30 PM', hour: 17, minute: 30 },
+  { label: '08:00 PM', hour: 20, minute: 0 },
+];
+
+function classifyGroup(cat: any): VehicleGroup {
+  if (cat.vehicleGroup === 'PASSENGER' || cat.vehicleGroup === 'NON_PASSENGER') {
+    return cat.vehicleGroup;
+  }
+  const slug = String(cat.slug || '').toLowerCase();
+  if (cat.bookingMode === 'HOURLY_SITE' || slug === 'jcb' || slug === 'tractor') {
+    return 'NON_PASSENGER';
+  }
+  return 'PASSENGER';
+}
+
+function getVehicleIcon(slug: string): keyof typeof Ionicons.glyphMap {
+  switch (slug) {
+    case 'auto':
+      return 'bicycle-outline';
+    case 'car':
+      return 'car-sport';
+    case 'van':
+      return 'bus';
+    case 'jcb':
+      return 'construct';
+    case 'tractor':
+      return 'trail-sign';
+    default:
+      return 'car';
+  }
+}
+
+function getShortTown(address: string): string {
+  if (!address) return 'Locate GPS';
+  const first = address.split(',')[0]?.trim() || 'Live GPS';
+  return first.length > 16 ? `${first.slice(0, 15)}…` : first;
+}
+
+const ANDROID_TOP_INSET = Platform.OS === 'android' ? (RNStatusBar.currentHeight ?? 32) + 8 : 4;
 
 export default function App() {
   const [token, setToken] = useState<string | null>(null);
@@ -22,8 +126,15 @@ export default function App() {
   const [pin, setPin] = useState('1234');
   const [customerName, setCustomerName] = useState('');
 
+  const [activeTab, setActiveTab] = useState<BottomTab>('PASSENGER');
+  const [prebookGroup, setPrebookGroup] = useState<VehicleGroup>('PASSENGER');
+  const [scheduleDayIdx, setScheduleDayIdx] = useState(1);
+  const [scheduleTimeIdx, setScheduleTimeIdx] = useState(1);
+
   const [categories, setCategories] = useState<any[]>([]);
   const [selectedCat, setSelectedCat] = useState<any>(null);
+  const [selectedCabTier, setSelectedCabTier] = useState<CabTier>(CAB_TIERS[1]);
+  const [paymentMethod, setPaymentMethod] = useState<'CASH' | 'UPI'>('CASH');
 
   const [pickupAddress, setPickupAddress] = useState('');
   const [pickupCoords, setPickupCoords] = useState<{ lat: number; lng: number } | null>(null);
@@ -31,14 +142,21 @@ export default function App() {
   const [dropCoords, setDropCoords] = useState<{ lat: number; lng: number } | null>(null);
   const [locLoading, setLocLoading] = useState(false);
   const [locStatus, setLocStatus] = useState('');
-  const [pickupSuggestions, setPickupSuggestions] = useState<Array<{ displayName: string; lat: number; lng: number }>>([]);
-  const [dropSuggestions, setDropSuggestions] = useState<Array<{ displayName: string; lat: number; lng: number }>>([]);
+  const [pickupSuggestions, setPickupSuggestions] = useState<
+    Array<{ displayName: string; lat: number; lng: number }>
+  >([]);
+  const [dropSuggestions, setDropSuggestions] = useState<
+    Array<{ displayName: string; lat: number; lng: number }>
+  >([]);
+
   const [estimatedHours, setEstimatedHours] = useState('2');
   const [workNotes, setWorkNotes] = useState('');
 
   const [estimate, setEstimate] = useState<any>(null);
   const [activeBooking, setActiveBooking] = useState<any>(null);
   const [history, setHistory] = useState<any[]>([]);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
   const [driverLiveLoc, setDriverLiveLoc] = useState<{
     lat: number;
     lng: number;
@@ -48,21 +166,43 @@ export default function App() {
 
   const socketRef = useRef<Socket | null>(null);
 
+  const currentGroup: VehicleGroup =
+    activeTab === 'PREBOOK' ? prebookGroup : activeTab;
+
+  const filteredCategories = useMemo(() => {
+    return categories.filter((c) => classifyGroup(c) === currentGroup);
+  }, [categories, currentGroup]);
+
+  // Keep selectedCat synced with the active Passenger / Non-Passenger filter
+  useEffect(() => {
+    if (filteredCategories.length === 0) return;
+    if (!selectedCat || !filteredCategories.some((c) => c.id === selectedCat.id)) {
+      setSelectedCat(filteredCategories[0]);
+      setEstimate(null);
+    }
+  }, [filteredCategories, selectedCat]);
+
   async function detectCurrentLocation(authToken: string | null) {
     setLocLoading(true);
     setLocStatus('Detecting your live GPS location...');
     try {
       const enabled = await Location.hasServicesEnabledAsync();
       if (!enabled) {
-        setLocStatus('Location (GPS) is turned off on your phone.');
-        Alert.alert('Enable GPS', 'Please turn on Location / GPS on your phone and tap "Use My Current Location".');
+        setLocStatus('Turn on GPS / Location on your phone.');
+        Alert.alert(
+          'Enable GPS',
+          'Please turn on Location / GPS on your phone and tap "Use My Current Location".'
+        );
         return;
       }
 
       const perm = await Location.requestForegroundPermissionsAsync();
       if (perm.status !== 'granted') {
         setLocStatus('Location permission denied.');
-        Alert.alert('Permission Needed', 'Allow location permission so BookAWheel can detect your pickup address.');
+        Alert.alert(
+          'Permission Needed',
+          'Allow location permission so BookAWheel can detect your pickup address.'
+        );
         return;
       }
 
@@ -76,7 +216,7 @@ export default function App() {
       }
 
       if (!pos) {
-        setLocStatus('Could not get GPS lock. Try outdoors or type your address.');
+        setLocStatus('Could not get GPS lock. Try outdoors or search below.');
         return;
       }
 
@@ -94,7 +234,7 @@ export default function App() {
         setPickupAddress(`Live GPS (${lat.toFixed(5)}, ${lng.toFixed(5)})`);
       }
       setPickupSuggestions([]);
-      setLocStatus('Live GPS detected');
+      setLocStatus('Live GPS locked');
     } catch (err) {
       setLocStatus(`GPS error: ${(err as Error).message}`);
     } finally {
@@ -119,10 +259,9 @@ export default function App() {
 
     try {
       const bias = pickupCoords ? `&lat=${pickupCoords.lat}&lng=${pickupCoords.lng}` : '';
-      const res = await apiRequest<{ results: Array<{ displayName: string; lat: number; lng: number }> }>(
-        `/api/v1/maps/search?q=${encodeURIComponent(query.trim())}${bias}`,
-        token
-      );
+      const res = await apiRequest<{
+        results: Array<{ displayName: string; lat: number; lng: number }>;
+      }>(`/api/v1/maps/search?q=${encodeURIComponent(query.trim())}${bias}`, token);
       if (target === 'pickup') setPickupSuggestions(res.results || []);
       else setDropSuggestions(res.results || []);
     } catch {
@@ -136,7 +275,9 @@ export default function App() {
 
     const catRes = await apiRequest<{ categories: any[] }>('/api/v1/categories', authToken);
     setCategories(catRes.categories);
-    if (catRes.categories.length > 0) setSelectedCat(catRes.categories[0]);
+    const firstPassenger = catRes.categories.find((c) => classifyGroup(c) === 'PASSENGER');
+    if (firstPassenger) setSelectedCat(firstPassenger);
+    else if (catRes.categories.length > 0) setSelectedCat(catRes.categories[0]);
 
     const histRes = await apiRequest<{ bookings: any[] }>('/api/v1/bookings', authToken);
     setHistory(histRes.bookings);
@@ -148,7 +289,7 @@ export default function App() {
     try {
       const res = await apiRequest<{ token: string; user: any }>('/api/v1/auth/login', null, {
         method: 'POST',
-        body: JSON.stringify({ phone, pin }),
+        body: JSON.stringify({ phone: phone.trim(), pin: pin.trim() }),
       });
       await initAfterAuth(res.token, res.user.name);
     } catch (err) {
@@ -164,7 +305,12 @@ export default function App() {
       }
       const res = await apiRequest<{ token: string; user: any }>('/api/v1/auth/register', null, {
         method: 'POST',
-        body: JSON.stringify({ name: nameInput.trim(), phone: phone.trim(), pin, role: 'CUSTOMER' }),
+        body: JSON.stringify({
+          name: nameInput.trim(),
+          phone: phone.trim(),
+          pin: pin.trim(),
+          role: 'CUSTOMER',
+        }),
       });
       await initAfterAuth(res.token, res.user.name);
     } catch (err) {
@@ -178,7 +324,9 @@ export default function App() {
     socketRef.current = socket;
 
     socket.on('booking:updated', (updated: any) => {
-      setActiveBooking((prev: any) => (prev && prev.id === updated.id ? { ...prev, ...updated } : updated));
+      setActiveBooking((prev: any) =>
+        prev && prev.id === updated.id ? { ...prev, ...updated } : updated
+      );
     });
 
     socket.on('booking:driver_location', (loc: any) => {
@@ -195,14 +343,39 @@ export default function App() {
     };
   }, [token]);
 
+  const isCabSelected = String(selectedCat?.slug || '').toLowerCase() === 'car';
+  const isHourlyMode = selectedCat?.bookingMode === 'HOURLY_SITE';
+  const isPrebookMode = activeTab === 'PREBOOK';
+
+  const displayedFare = useMemo(() => {
+    if (!estimate) return null;
+    const raw = Number(estimate.estimatedFare || 0);
+    return isCabSelected ? Math.round(raw * selectedCabTier.multiplier) : Math.round(raw);
+  }, [estimate, isCabSelected, selectedCabTier]);
+
+  function buildScheduledIso(): string {
+    const dayCfg = SCHEDULE_DAYS[scheduleDayIdx];
+    const timeCfg = SCHEDULE_TIMES[scheduleTimeIdx];
+    const d = new Date();
+    d.setDate(d.getDate() + dayCfg.offsetDays);
+    d.setHours(timeCfg.hour, timeCfg.minute, 0, 0);
+    // Ensure scheduled time is always at least 45 minutes in the future
+    if (d.getTime() < Date.now() + 45 * 60 * 1000) {
+      d.setDate(d.getDate() + 1);
+    }
+    return d.toISOString();
+  }
+
   async function fetchEstimate() {
     if (!selectedCat || !token) return;
     if (!pickupCoords) {
-      Alert.alert('Pickup Needed', 'Tap "Use My Current Location" or select a pickup place from suggestions.');
+      Alert.alert(
+        'Pickup Needed',
+        'Tap "Use My Current Location" or choose a pickup place from suggestions.'
+      );
       return;
     }
-    const isHourly = selectedCat.bookingMode === 'HOURLY_SITE';
-    if (!isHourly && !dropCoords) {
+    if (!isHourlyMode && !dropCoords) {
       Alert.alert('Drop Location Needed', 'Type your drop location and tap a suggested place.');
       return;
     }
@@ -213,7 +386,7 @@ export default function App() {
           categoryId: selectedCat.id,
           pickupLat: pickupCoords.lat,
           pickupLng: pickupCoords.lng,
-          ...(isHourly
+          ...(isHourlyMode
             ? { estimatedHours: Number(estimatedHours) || 1 }
             : { dropLat: dropCoords!.lat, dropLng: dropCoords!.lng }),
         }),
@@ -225,16 +398,25 @@ export default function App() {
   }
 
   async function createBooking() {
-    if (!selectedCat || !token) return;
+    if (!selectedCat || !token || submitting) return;
     if (!pickupCoords || !pickupAddress.trim()) {
-      Alert.alert('Pickup Needed', 'Tap "Use My Current Location" or select a pickup place from suggestions.');
+      Alert.alert(
+        'Pickup Needed',
+        'Tap "Use My Current Location" or choose a pickup place from suggestions.'
+      );
       return;
     }
-    const isHourly = selectedCat.bookingMode === 'HOURLY_SITE';
-    if (!isHourly && (!dropCoords || !dropAddress.trim())) {
+    if (!isHourlyMode && (!dropCoords || !dropAddress.trim())) {
       Alert.alert('Drop Location Needed', 'Type your drop location and tap a suggested place.');
       return;
     }
+
+    const cabNote = isCabSelected
+      ? `Cab Option: ${selectedCabTier.name} (${selectedCabTier.seats}, ${selectedCabTier.badge})`
+      : '';
+    const combinedNotes = [cabNote, workNotes.trim()].filter(Boolean).join(' • ');
+
+    setSubmitting(true);
     try {
       const res = await apiRequest<{ booking: any; dispatchedToDrivers: number }>(
         '/api/v1/bookings',
@@ -245,18 +427,29 @@ export default function App() {
             categoryId: selectedCat.id,
             pickupLat: pickupCoords.lat,
             pickupLng: pickupCoords.lng,
-            pickupAddress,
-            ...(isHourly
-              ? { estimatedHours: Number(estimatedHours) || 1, workNotes }
-              : { dropLat: dropCoords!.lat, dropLng: dropCoords!.lng, dropAddress }),
-            paymentMethod: 'CASH',
+            pickupAddress: pickupAddress.trim(),
+            ...(isHourlyMode
+              ? { estimatedHours: Number(estimatedHours) || 1 }
+              : {
+                  dropLat: dropCoords!.lat,
+                  dropLng: dropCoords!.lng,
+                  dropAddress: dropAddress.trim(),
+                }),
+            ...(combinedNotes ? { workNotes: combinedNotes } : {}),
+            paymentMethod,
+            ...(isPrebookMode
+              ? { isScheduled: true, scheduledAt: buildScheduledIso() }
+              : { isScheduled: false }),
           }),
         }
       );
       setActiveBooking(res.booking);
+      setHistory((prev) => [res.booking, ...prev]);
       socketRef.current?.emit('booking:join', res.booking.id);
     } catch (err) {
       Alert.alert('Booking Failed', (err as Error).message);
+    } finally {
+      setSubmitting(false);
     }
   }
 
@@ -270,116 +463,208 @@ export default function App() {
     setDriverLiveLoc(null);
   }
 
+  // ==================== LOGIN / REGISTER SCREEN ====================
   if (!token) {
     return (
-      <SafeAreaView style={styles.container}>
+      <SafeAreaView style={styles.screen}>
         <StatusBar style="light" />
-        <View style={styles.card}>
-          <Text style={styles.brand}>BookAWheel</Text>
-          <Text style={styles.sub}>Book Auto, Car, Van, JCB & Tractor in 1 App</Text>
-          {authMode === 'register' && (
+        <View style={styles.authWrap}>
+          <View style={styles.authLogoRow}>
+            <View style={styles.logoMark}>
+              <Text style={styles.logoText}>BW</Text>
+            </View>
+            <View>
+              <Text style={styles.authBrand}>BOOKAWHEEL</Text>
+              <Text style={styles.authTagline}>Auto • Cab • Van • JCB • Tractor</Text>
+            </View>
+          </View>
+
+          <View style={styles.card}>
+            <Text style={styles.sectionTitle}>
+              {authMode === 'login' ? 'Welcome Back' : 'Create Customer Account'}
+            </Text>
+            <Text style={styles.mutedText}>
+              Transparent fares, live GPS &amp; 4-digit Start-Ride OTP
+            </Text>
+
+            {authMode === 'register' && (
+              <TextInput
+                style={styles.input}
+                placeholder="Your Full Name"
+                placeholderTextColor="#64748b"
+                value={nameInput}
+                onChangeText={setNameInput}
+              />
+            )}
             <TextInput
               style={styles.input}
-              placeholder="Your Full Name"
+              placeholder="10-Digit Mobile Number"
               placeholderTextColor="#64748b"
-              value={nameInput}
-              onChangeText={setNameInput}
+              value={phone}
+              onChangeText={setPhone}
+              keyboardType="phone-pad"
             />
-          )}
-          <TextInput
-            style={styles.input}
-            placeholder="Your 10-Digit Mobile Number"
-            placeholderTextColor="#64748b"
-            value={phone}
-            onChangeText={setPhone}
-            keyboardType="phone-pad"
-          />
-          <TextInput
-            style={styles.input}
-            placeholder="4-Digit PIN"
-            placeholderTextColor="#64748b"
-            value={pin}
-            onChangeText={setPin}
-            secureTextEntry
-          />
-          <TouchableOpacity
-            style={styles.primaryBtn}
-            onPress={authMode === 'login' ? handleLogin : handleRegister}
-          >
-            <Text style={styles.primaryBtnText}>
-              {authMode === 'login' ? 'Sign In' : 'Create Account'}
-            </Text>
-          </TouchableOpacity>
-          <TouchableOpacity
-            style={styles.secondaryBtn}
-            onPress={() => setAuthMode(authMode === 'login' ? 'register' : 'login')}
-          >
-            <Text style={styles.secondaryBtnText}>
-              {authMode === 'login' ? 'New User? Register Here' : 'Already Registered? Sign In'}
-            </Text>
-          </TouchableOpacity>
+            <TextInput
+              style={styles.input}
+              placeholder="4-Digit PIN"
+              placeholderTextColor="#64748b"
+              value={pin}
+              onChangeText={setPin}
+              secureTextEntry
+            />
+
+            <TouchableOpacity
+              style={styles.primaryBtn}
+              onPress={authMode === 'login' ? handleLogin : handleRegister}
+            >
+              <Text style={styles.primaryBtnText}>
+                {authMode === 'login' ? 'Sign In' : 'Create Account'}
+              </Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={styles.ghostBtn}
+              onPress={() => setAuthMode(authMode === 'login' ? 'register' : 'login')}
+            >
+              <Text style={styles.ghostBtnText}>
+                {authMode === 'login'
+                  ? 'New to BookAWheel? Register Free'
+                  : 'Already have an account? Sign In'}
+              </Text>
+            </TouchableOpacity>
+          </View>
         </View>
       </SafeAreaView>
     );
   }
 
-  const isHourlyMode = selectedCat?.bookingMode === 'HOURLY_SITE';
-
+  // ==================== MAIN APP SCREEN ====================
   return (
-    <SafeAreaView style={styles.container}>
+    <SafeAreaView style={styles.screen}>
       <StatusBar style="light" />
-      <ScrollView contentContainerStyle={styles.scroll}>
-        <Text style={styles.brand}>Hi, {customerName}</Text>
-        <Text style={styles.sub}>Choose a vehicle to book instantly</Text>
 
-        {/* Active Booking & Live Tracking */}
+      {/* FIXED TOP BRAND HEADER (ANDROID SAFE-AREA AWARE) */}
+      <View style={styles.topHeader}>
+        <View style={styles.headerLeft}>
+          <View style={styles.logoMarkSm}>
+            <Text style={styles.logoTextSm}>BW</Text>
+          </View>
+          <View>
+            <Text style={styles.headerBrand}>BookAWheel</Text>
+            <Text style={styles.headerGreeting}>Hi, {customerName}</Text>
+          </View>
+        </View>
+
+        <View style={styles.headerRight}>
+          <TouchableOpacity
+            style={styles.gpsPill}
+            onPress={() => detectCurrentLocation(token)}
+            disabled={locLoading}
+          >
+            <Ionicons name="location" size={13} color="#34d399" />
+            <Text style={styles.gpsPillText}>
+              {locLoading ? 'Locating…' : getShortTown(pickupAddress)}
+            </Text>
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            style={styles.iconBtn}
+            onPress={() => setHistoryOpen(true)}
+            accessibilityLabel="Ride History"
+          >
+            <Ionicons name="receipt-outline" size={18} color="#e2e8f0" />
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            style={styles.iconBtn}
+            onPress={() => {
+              setToken(null);
+              setActiveBooking(null);
+              setEstimate(null);
+            }}
+            accessibilityLabel="Sign Out"
+          >
+            <Ionicons name="log-out-outline" size={18} color="#94a3b8" />
+          </TouchableOpacity>
+        </View>
+      </View>
+
+      <ScrollView
+        style={{ flex: 1 }}
+        contentContainerStyle={styles.scrollContent}
+        keyboardShouldPersistTaps="handled"
+      >
+        {/* ACTIVE BOOKING TRACKING VIEW */}
         {activeBooking ? (
           <View style={[styles.card, { borderColor: '#f59e0b', borderWidth: 1.5 }]}>
-            <Text style={styles.sectionTitle}>
-              {activeBooking.categoryName} • {activeBooking.status}
-            </Text>
+            <View style={styles.rowBetween}>
+              <Text style={styles.sectionTitle}>{activeBooking.categoryName}</Text>
+              <View style={styles.statusChip}>
+                <Text style={styles.statusChipText}>{activeBooking.status}</Text>
+              </View>
+            </View>
 
-            {/* FREE 4-Digit Start-Ride OTP (Customer shares verbally with driver) */}
+            {activeBooking.isScheduled && activeBooking.scheduledAt && (
+              <View style={styles.scheduleBadge}>
+                <Ionicons name="calendar" size={14} color="#fbbf24" />
+                <Text style={styles.scheduleBadgeText}>
+                  Scheduled: {new Date(activeBooking.scheduledAt).toLocaleString()}
+                </Text>
+              </View>
+            )}
+
             {activeBooking.startOtp &&
-              ['SEARCHING', 'DRIVER_ASSIGNED', 'DRIVER_ARRIVED'].includes(activeBooking.status) && (
+              ['SEARCHING', 'SCHEDULED', 'DRIVER_ASSIGNED', 'DRIVER_ARRIVED'].includes(
+                activeBooking.status
+              ) && (
                 <View style={styles.otpBanner}>
-                  <Text style={styles.otpLabel}>START-RIDE OTP (Share with driver at pickup)</Text>
+                  <Text style={styles.otpLabel}>
+                    START-RIDE OTP (Share verbally with driver at pickup)
+                  </Text>
                   <Text style={styles.otpCode}>{activeBooking.startOtp}</Text>
                 </View>
               )}
 
-            <Text style={styles.meta}>Pickup / Site: {activeBooking.pickupAddress}</Text>
-            {activeBooking.dropAddress && (
-              <Text style={styles.meta}>Drop: {activeBooking.dropAddress}</Text>
-            )}
-            {activeBooking.driverName && (
-              <Text style={styles.meta}>
-                Driver: {activeBooking.driverName} ({activeBooking.driverPhone}) •{' '}
-                {activeBooking.vehicleRegNumber}
-              </Text>
-            )}
+            <View style={styles.routeSummary}>
+              <Text style={styles.meta}>📍 Pickup / Site: {activeBooking.pickupAddress}</Text>
+              {activeBooking.dropAddress && (
+                <Text style={styles.meta}>🏁 Drop: {activeBooking.dropAddress}</Text>
+              )}
+              {activeBooking.workNotes && (
+                <Text style={styles.meta}>📝 {activeBooking.workNotes}</Text>
+              )}
+              {activeBooking.driverName && (
+                <Text style={[styles.meta, { color: '#f8fafc', fontWeight: '700' }]}>
+                  Driver: {activeBooking.driverName} ({activeBooking.driverPhone}) •{' '}
+                  {activeBooking.vehicleRegNumber}
+                </Text>
+              )}
+            </View>
 
-            {/* Live Driver GPS Feed */}
             <View style={styles.liveBox}>
               <Text style={styles.liveTitle}>Live Vehicle GPS Tracking</Text>
               <Text style={styles.meta}>
                 {driverLiveLoc
-                  ? `Driver Live Position: ${driverLiveLoc.lat.toFixed(5)}, ${driverLiveLoc.lng.toFixed(5)} (${driverLiveLoc.speed.toFixed(1)} m/s)`
-                  : activeBooking.status === 'SEARCHING'
-                    ? 'Searching nearby verified drivers...'
-                    : 'Waiting for driver GPS update...'}
+                  ? `Driver GPS: ${driverLiveLoc.lat.toFixed(5)}, ${driverLiveLoc.lng.toFixed(5)} (${driverLiveLoc.speed.toFixed(1)} m/s)`
+                  : activeBooking.status === 'SCHEDULED'
+                    ? 'Pre-booking confirmed • Driver will be assigned before your scheduled time.'
+                    : activeBooking.status === 'SEARCHING'
+                      ? 'Searching nearby verified drivers...'
+                      : 'Waiting for driver GPS update...'}
               </Text>
             </View>
 
-            <Text style={styles.fareText}>
+            <Text style={styles.fareHero}>
               {activeBooking.finalFare
                 ? `Final Fare: ₹${activeBooking.finalFare}`
                 : `Estimated Fare: ₹${activeBooking.estimatedFare}`}
             </Text>
 
-            {['SEARCHING', 'DRIVER_ASSIGNED', 'DRIVER_ARRIVED'].includes(activeBooking.status) && (
-              <TouchableOpacity style={styles.secondaryBtn} onPress={cancelBooking}>
-                <Text style={styles.secondaryBtnText}>Cancel Booking</Text>
+            {['SEARCHING', 'SCHEDULED', 'DRIVER_ASSIGNED', 'DRIVER_ARRIVED'].includes(
+              activeBooking.status
+            ) && (
+              <TouchableOpacity style={styles.dangerBtn} onPress={cancelBooking}>
+                <Text style={styles.dangerBtnText}>Cancel Booking</Text>
               </TouchableOpacity>
             )}
 
@@ -397,10 +682,119 @@ export default function App() {
           </View>
         ) : (
           <>
-            {/* Vehicle Category Picker */}
-            <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginVertical: 4 }}>
-              {categories.map((cat) => {
+            {/* PRE-BOOK MODE: PASSENGER / NON-PASSENGER TOGGLE + DATE & TIME PICKER */}
+            {isPrebookMode && (
+              <View style={styles.card}>
+                <View style={styles.rowBetween}>
+                  <Text style={styles.sectionTitle}>Schedule Pre-Booking</Text>
+                  <View style={styles.amberPill}>
+                    <Ionicons name="alarm-outline" size={12} color="#fbbf24" />
+                    <Text style={styles.amberPillText}>30-min reminder</Text>
+                  </View>
+                </View>
+
+                <View style={styles.segmentWrap}>
+                  <TouchableOpacity
+                    style={[
+                      styles.segmentBtn,
+                      prebookGroup === 'PASSENGER' && styles.segmentBtnActive,
+                    ]}
+                    onPress={() => setPrebookGroup('PASSENGER')}
+                  >
+                    <Ionicons
+                      name="car-sport"
+                      size={15}
+                      color={prebookGroup === 'PASSENGER' ? '#020617' : '#94a3b8'}
+                    />
+                    <Text
+                      style={[
+                        styles.segmentText,
+                        prebookGroup === 'PASSENGER' && styles.segmentTextActive,
+                      ]}
+                    >
+                      Passenger
+                    </Text>
+                  </TouchableOpacity>
+
+                  <TouchableOpacity
+                    style={[
+                      styles.segmentBtn,
+                      prebookGroup === 'NON_PASSENGER' && styles.segmentBtnActive,
+                    ]}
+                    onPress={() => setPrebookGroup('NON_PASSENGER')}
+                  >
+                    <Ionicons
+                      name="construct"
+                      size={15}
+                      color={prebookGroup === 'NON_PASSENGER' ? '#020617' : '#94a3b8'}
+                    />
+                    <Text
+                      style={[
+                        styles.segmentText,
+                        prebookGroup === 'NON_PASSENGER' && styles.segmentTextActive,
+                      ]}
+                    >
+                      Non-Passenger
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+
+                <Text style={styles.fieldLabel}>Select Date</Text>
+                <View style={styles.chipRow}>
+                  {SCHEDULE_DAYS.map((d, idx) => (
+                    <TouchableOpacity
+                      key={d.label}
+                      style={[styles.miniChip, scheduleDayIdx === idx && styles.miniChipActive]}
+                      onPress={() => setScheduleDayIdx(idx)}
+                    >
+                      <Text
+                        style={[
+                          styles.miniChipText,
+                          scheduleDayIdx === idx && styles.miniChipTextActive,
+                        ]}
+                      >
+                        {d.label}
+                      </Text>
+                    </TouchableOpacity>
+                  ))}
+                </View>
+
+                <Text style={styles.fieldLabel}>Select Pickup / Start Time</Text>
+                <View style={styles.chipRow}>
+                  {SCHEDULE_TIMES.map((t, idx) => (
+                    <TouchableOpacity
+                      key={t.label}
+                      style={[styles.miniChip, scheduleTimeIdx === idx && styles.miniChipActive]}
+                      onPress={() => setScheduleTimeIdx(idx)}
+                    >
+                      <Text
+                        style={[
+                          styles.miniChipText,
+                          scheduleTimeIdx === idx && styles.miniChipTextActive,
+                        ]}
+                      >
+                        {t.label}
+                      </Text>
+                    </TouchableOpacity>
+                  ))}
+                </View>
+              </View>
+            )}
+
+            {/* FILTERED VEHICLE PICKER (PASSENGER ONLY OR NON-PASSENGER ONLY) */}
+            <View style={styles.sectionHeaderRow}>
+              <Text style={styles.sectionLabel}>
+                {currentGroup === 'PASSENGER'
+                  ? 'PASSENGER VEHICLES'
+                  : 'NON-PASSENGER • HEAVY & SITE WORK'}
+              </Text>
+              <Text style={styles.sectionHint}>{filteredCategories.length} options</Text>
+            </View>
+
+            <View style={styles.vehicleGrid}>
+              {filteredCategories.map((cat) => {
                 const active = selectedCat?.id === cat.id;
+                const slug = String(cat.slug || '').toLowerCase();
                 return (
                   <TouchableOpacity
                     key={cat.id}
@@ -408,10 +802,19 @@ export default function App() {
                       setSelectedCat(cat);
                       setEstimate(null);
                     }}
-                    style={[styles.catChip, active && styles.catChipActive]}
+                    style={[styles.vehicleCard, active && styles.vehicleCardActive]}
                   >
-                    <Text style={[styles.catTitle, active && { color: '#020617' }]}>{cat.name}</Text>
-                    <Text style={[styles.catSub, active && { color: '#1e293b' }]}>
+                    <View style={[styles.vehicleIconBox, active && styles.vehicleIconBoxActive]}>
+                      <Ionicons
+                        name={getVehicleIcon(slug)}
+                        size={20}
+                        color={active ? '#020617' : '#fbbf24'}
+                      />
+                    </View>
+                    <Text style={[styles.vehicleName, active && { color: '#fef3c7' }]} numberOfLines={1}>
+                      {cat.name}
+                    </Text>
+                    <Text style={styles.vehicleRate}>
                       {cat.bookingMode === 'HOURLY_SITE'
                         ? `₹${cat.perHourRate}/hr`
                         : `From ₹${cat.baseFare}`}
@@ -419,43 +822,91 @@ export default function App() {
                   </TouchableOpacity>
                 );
               })}
-            </ScrollView>
+            </View>
 
-            {/* Adaptive Booking Form */}
+            {/* EXPANDED CAB SEAT & TIER SELECTOR (ONLY WHEN CAB IS SELECTED) */}
+            {isCabSelected && (
+              <View style={styles.card}>
+                <View style={styles.rowBetween}>
+                  <Text style={styles.sectionTitle}>Choose Cab Type &amp; Seats</Text>
+                  <Text style={styles.amberTiny}>AC Verified</Text>
+                </View>
+
+                {CAB_TIERS.map((tier) => {
+                  const active = selectedCabTier.id === tier.id;
+                  const tierEst = estimate
+                    ? Math.round(Number(estimate.estimatedFare) * tier.multiplier)
+                    : null;
+                  return (
+                    <TouchableOpacity
+                      key={tier.id}
+                      style={[styles.cabRow, active && styles.cabRowActive]}
+                      onPress={() => setSelectedCabTier(tier)}
+                    >
+                      <View style={styles.cabIconWrap}>
+                        <Ionicons
+                          name={tier.icon}
+                          size={22}
+                          color={active ? '#fbbf24' : '#94a3b8'}
+                        />
+                      </View>
+                      <View style={{ flex: 1 }}>
+                        <View style={styles.cabTitleRow}>
+                          <Text style={styles.cabName}>{tier.name}</Text>
+                          <View style={styles.seatBadge}>
+                            <Ionicons name="people" size={11} color="#cbd5e1" />
+                            <Text style={styles.seatBadgeText}>{tier.seats}</Text>
+                          </View>
+                        </View>
+                        <Text style={styles.cabDesc}>{tier.desc}</Text>
+                      </View>
+                      <View style={{ alignItems: 'flex-end' }}>
+                        <Text style={styles.cabPrice}>
+                          {tierEst ? `₹${tierEst}` : tier.baseHint.split('•')[0].trim()}
+                        </Text>
+                        <Text style={styles.cabSubPrice}>{tier.badge}</Text>
+                      </View>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+            )}
+
+            {/* ROUTE / WORK-SITE LOCATION CARD */}
             <View style={styles.card}>
-              <Text style={styles.sectionTitle}>
-                {isHourlyMode ? 'Work-Site Details (Hourly Billing)' : 'Trip Details'}
-              </Text>
-
-              <TouchableOpacity
-                style={[styles.secondaryBtn, { marginBottom: 10, borderColor: '#f59e0b', borderWidth: 1 }]}
-                onPress={() => detectCurrentLocation(token)}
-                disabled={locLoading}
-              >
-                <Text style={[styles.secondaryBtnText, { color: '#fbbf24' }]}>
-                  {locLoading ? 'Detecting GPS Location...' : '📍 Use My Current Location'}
+              <View style={styles.rowBetween}>
+                <Text style={styles.sectionTitle}>
+                  {isHourlyMode ? 'Work-Site Details' : 'Pickup & Drop Location'}
                 </Text>
-              </TouchableOpacity>
-              {!!locStatus && <Text style={[styles.meta, { marginBottom: 8 }]}>{locStatus}</Text>}
+                <TouchableOpacity
+                  style={styles.locateBtn}
+                  onPress={() => detectCurrentLocation(token)}
+                  disabled={locLoading}
+                >
+                  <Ionicons name="locate" size={14} color="#fbbf24" />
+                  <Text style={styles.locateBtnText}>
+                    {locLoading ? 'Locating…' : 'Use Current GPS'}
+                  </Text>
+                </TouchableOpacity>
+              </View>
 
-              <TextInput
-                style={styles.input}
-                placeholder={isHourlyMode ? 'Search Work-Site Address' : 'Search Pickup Address'}
-                placeholderTextColor="#64748b"
-                value={pickupAddress}
-                onChangeText={(txt) => searchPlaces(txt, 'pickup')}
-              />
+              {!!locStatus && <Text style={styles.locStatusText}>{locStatus}</Text>}
+
+              <View style={styles.inputRow}>
+                <View style={[styles.dot, { backgroundColor: '#10b981' }]} />
+                <TextInput
+                  style={styles.routeInput}
+                  placeholder={isHourlyMode ? 'Search Work-Site Address' : 'Search Pickup Address'}
+                  placeholderTextColor="#64748b"
+                  value={pickupAddress}
+                  onChangeText={(txt) => searchPlaces(txt, 'pickup')}
+                />
+              </View>
+
               {pickupSuggestions.map((s, idx) => (
                 <TouchableOpacity
                   key={`p-${idx}`}
-                  style={{
-                    backgroundColor: '#020617',
-                    borderColor: '#334155',
-                    borderWidth: 1,
-                    borderRadius: 8,
-                    padding: 10,
-                    marginBottom: 6,
-                  }}
+                  style={styles.suggestionRow}
                   onPress={() => {
                     setPickupAddress(s.displayName);
                     setPickupCoords({ lat: s.lat, lng: s.lng });
@@ -463,23 +914,40 @@ export default function App() {
                     setEstimate(null);
                   }}
                 >
-                  <Text style={{ color: '#e2e8f0', fontSize: 12 }}>📍 {s.displayName}</Text>
+                  <Ionicons name="location-outline" size={14} color="#fbbf24" />
+                  <Text style={styles.suggestionText} numberOfLines={2}>
+                    {s.displayName}
+                  </Text>
                 </TouchableOpacity>
               ))}
 
               {isHourlyMode ? (
                 <>
+                  <Text style={styles.fieldLabel}>Estimated Work Duration (Hours)</Text>
+                  <View style={styles.chipRow}>
+                    {HOUR_PRESETS.map((h) => (
+                      <TouchableOpacity
+                        key={h}
+                        style={[styles.miniChip, estimatedHours === h && styles.miniChipActive]}
+                        onPress={() => {
+                          setEstimatedHours(h);
+                          setEstimate(null);
+                        }}
+                      >
+                        <Text
+                          style={[
+                            styles.miniChipText,
+                            estimatedHours === h && styles.miniChipTextActive,
+                          ]}
+                        >
+                          {h} {h === '1' ? 'hr' : 'hrs'}
+                        </Text>
+                      </TouchableOpacity>
+                    ))}
+                  </View>
                   <TextInput
-                    style={styles.input}
-                    placeholder="Estimated Hours (e.g. 2)"
-                    placeholderTextColor="#64748b"
-                    keyboardType="numeric"
-                    value={estimatedHours}
-                    onChangeText={setEstimatedHours}
-                  />
-                  <TextInput
-                    style={styles.input}
-                    placeholder="Work Notes (e.g. Foundation digging)"
+                    style={[styles.input, { marginTop: 10 }]}
+                    placeholder="Work Notes (e.g. Foundation digging, plot clearing)"
                     placeholderTextColor="#64748b"
                     value={workNotes}
                     onChangeText={setWorkNotes}
@@ -487,24 +955,21 @@ export default function App() {
                 </>
               ) : (
                 <>
-                  <TextInput
-                    style={styles.input}
-                    placeholder="Search Drop Address (e.g. Vallioor Bus Stand)"
-                    placeholderTextColor="#64748b"
-                    value={dropAddress}
-                    onChangeText={(txt) => searchPlaces(txt, 'drop')}
-                  />
+                  <View style={styles.inputRow}>
+                    <View style={[styles.dot, { backgroundColor: '#f59e0b' }]} />
+                    <TextInput
+                      style={styles.routeInput}
+                      placeholder="Search Drop Address (e.g. Vallioor Bus Stand)"
+                      placeholderTextColor="#64748b"
+                      value={dropAddress}
+                      onChangeText={(txt) => searchPlaces(txt, 'drop')}
+                    />
+                  </View>
+
                   {dropSuggestions.map((s, idx) => (
                     <TouchableOpacity
                       key={`d-${idx}`}
-                      style={{
-                        backgroundColor: '#020617',
-                        borderColor: '#334155',
-                        borderWidth: 1,
-                        borderRadius: 8,
-                        padding: 10,
-                        marginBottom: 6,
-                      }}
+                      style={styles.suggestionRow}
                       onPress={() => {
                         setDropAddress(s.displayName);
                         setDropCoords({ lat: s.lat, lng: s.lng });
@@ -512,141 +977,571 @@ export default function App() {
                         setEstimate(null);
                       }}
                     >
-                      <Text style={{ color: '#e2e8f0', fontSize: 12 }}>🏁 {s.displayName}</Text>
+                      <Ionicons name="flag-outline" size={14} color="#34d399" />
+                      <Text style={styles.suggestionText} numberOfLines={2}>
+                        {s.displayName}
+                      </Text>
                     </TouchableOpacity>
                   ))}
                 </>
               )}
 
+              {/* PAYMENT METHOD TOGGLE */}
+              <View style={styles.payRow}>
+                <Text style={styles.payLabel}>Payment:</Text>
+                {(['CASH', 'UPI'] as const).map((pm) => (
+                  <TouchableOpacity
+                    key={pm}
+                    style={[styles.payChip, paymentMethod === pm && styles.payChipActive]}
+                    onPress={() => setPaymentMethod(pm)}
+                  >
+                    <Text
+                      style={[styles.payChipText, paymentMethod === pm && styles.payChipTextActive]}
+                    >
+                      {pm === 'CASH' ? 'Cash' : 'UPI Direct'}
+                    </Text>
+                  </TouchableOpacity>
+                ))}
+              </View>
+
               {estimate && (
                 <View style={styles.estimateBox}>
-                  <Text style={styles.fareText}>Est. Fare: ₹{estimate.estimatedFare}</Text>
+                  <View style={styles.rowBetween}>
+                    <Text style={styles.fareHero}>Est. ₹{displayedFare}</Text>
+                    <Text style={styles.amberTiny}>
+                      {isCabSelected ? `${selectedCabTier.name} • ${selectedCabTier.seats}` : selectedCat?.name}
+                    </Text>
+                  </View>
                   <Text style={styles.meta}>
                     {estimate.bookingMode === 'HOURLY_SITE'
-                      ? `Hourly site rate • ${estimate.nearbyDriversCount} nearby operators`
+                      ? `Live start/pause work timer • ${estimate.nearbyDriversCount} nearby operators`
                       : `${estimate.distanceKm} km (~${estimate.durationMin} min) • ${estimate.nearbyDriversCount} nearby drivers`}
                   </Text>
                 </View>
               )}
 
-              <View style={{ flexDirection: 'row', gap: 10 }}>
+              <View style={styles.ctaRow}>
                 <TouchableOpacity style={[styles.secondaryBtn, { flex: 1 }]} onPress={fetchEstimate}>
                   <Text style={styles.secondaryBtnText}>Check Fare</Text>
                 </TouchableOpacity>
-                <TouchableOpacity style={[styles.primaryBtn, { flex: 1 }]} onPress={createBooking}>
-                  <Text style={styles.primaryBtnText}>Book Now</Text>
+                <TouchableOpacity
+                  style={[styles.primaryBtn, { flex: 1.4 }]}
+                  onPress={createBooking}
+                  disabled={submitting}
+                >
+                  <Text style={styles.primaryBtnText}>
+                    {submitting
+                      ? 'Booking…'
+                      : isPrebookMode
+                        ? 'Schedule Pre-Book'
+                        : displayedFare
+                          ? `Book • ₹${displayedFare}`
+                          : 'Book Now'}
+                  </Text>
                 </TouchableOpacity>
               </View>
-            </View>
-
-            {/* Ride History */}
-            <View style={styles.card}>
-              <Text style={styles.sectionTitle}>Ride History ({history.length})</Text>
-              {history.length === 0 ? (
-                <Text style={styles.meta}>No past bookings yet.</Text>
-              ) : (
-                history.map((b) => (
-                  <View
-                    key={b.id}
-                    style={{
-                      borderTopWidth: 1,
-                      borderTopColor: '#1e293b',
-                      paddingTop: 10,
-                      marginTop: 10,
-                    }}
-                  >
-                    <Text style={{ color: '#f8fafc', fontWeight: '700', fontSize: 13 }}>
-                      {b.categoryName} • {b.status}
-                    </Text>
-                    <Text style={styles.meta}>From: {b.pickupAddress}</Text>
-                    {b.dropAddress && <Text style={styles.meta}>To: {b.dropAddress}</Text>}
-                    <Text style={{ color: '#10b981', fontWeight: '700', fontSize: 13 }}>
-                      ₹{b.finalFare ?? b.estimatedFare}
-                    </Text>
-                  </View>
-                ))
-              )}
             </View>
           </>
         )}
       </ScrollView>
+
+      {/* 3-TAB BOTTOM NAVIGATION BAR WITH CRISP LOGOS/ICONS */}
+      <View style={styles.bottomNav}>
+        <TouchableOpacity
+          style={[styles.navItem, activeTab === 'PASSENGER' && styles.navItemActive]}
+          onPress={() => setActiveTab('PASSENGER')}
+        >
+          <Ionicons
+            name={activeTab === 'PASSENGER' ? 'car-sport' : 'car-sport-outline'}
+            size={22}
+            color={activeTab === 'PASSENGER' ? '#f59e0b' : '#94a3b8'}
+          />
+          <Text style={[styles.navLabel, activeTab === 'PASSENGER' && styles.navLabelActive]}>
+            Passenger
+          </Text>
+        </TouchableOpacity>
+
+        <TouchableOpacity
+          style={[styles.navItem, activeTab === 'NON_PASSENGER' && styles.navItemActive]}
+          onPress={() => setActiveTab('NON_PASSENGER')}
+        >
+          <Ionicons
+            name={activeTab === 'NON_PASSENGER' ? 'construct' : 'construct-outline'}
+            size={22}
+            color={activeTab === 'NON_PASSENGER' ? '#f59e0b' : '#94a3b8'}
+          />
+          <Text style={[styles.navLabel, activeTab === 'NON_PASSENGER' && styles.navLabelActive]}>
+            Non-Passenger
+          </Text>
+        </TouchableOpacity>
+
+        <TouchableOpacity
+          style={[styles.navItem, activeTab === 'PREBOOK' && styles.navItemActive]}
+          onPress={() => setActiveTab('PREBOOK')}
+        >
+          <Ionicons
+            name={activeTab === 'PREBOOK' ? 'calendar' : 'calendar-outline'}
+            size={22}
+            color={activeTab === 'PREBOOK' ? '#f59e0b' : '#94a3b8'}
+          />
+          <Text style={[styles.navLabel, activeTab === 'PREBOOK' && styles.navLabelActive]}>
+            Pre-Book
+          </Text>
+        </TouchableOpacity>
+      </View>
+
+      {/* RIDE HISTORY MODAL */}
+      <Modal
+        visible={historyOpen}
+        animationType="slide"
+        transparent
+        onRequestClose={() => setHistoryOpen(false)}
+      >
+        <View style={styles.modalOverlay}>
+          <View style={styles.modalSheet}>
+            <View style={styles.rowBetween}>
+              <Text style={styles.sectionTitle}>Ride History ({history.length})</Text>
+              <TouchableOpacity onPress={() => setHistoryOpen(false)}>
+                <Ionicons name="close-circle" size={26} color="#94a3b8" />
+              </TouchableOpacity>
+            </View>
+            <ScrollView style={{ maxHeight: 420, marginTop: 10 }}>
+              {history.length === 0 ? (
+                <Text style={styles.meta}>No past bookings yet.</Text>
+              ) : (
+                history.map((b) => (
+                  <View key={b.id} style={styles.historyItem}>
+                    <View style={styles.rowBetween}>
+                      <Text style={styles.historyTitle}>
+                        {b.categoryName} • {b.status}
+                      </Text>
+                      <Text style={styles.historyFare}>₹{b.finalFare ?? b.estimatedFare}</Text>
+                    </View>
+                    <Text style={styles.meta}>From: {b.pickupAddress}</Text>
+                    {b.dropAddress && <Text style={styles.meta}>To: {b.dropAddress}</Text>}
+                    {b.workNotes && <Text style={styles.meta}>{b.workNotes}</Text>}
+                  </View>
+                ))
+              )}
+            </ScrollView>
+          </View>
+        </View>
+      </Modal>
     </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: '#020617', padding: 16 },
-  scroll: { gap: 14, paddingBottom: 40 },
-  brand: { color: '#f8fafc', fontSize: 22, fontWeight: '800' },
-  sub: { color: '#94a3b8', fontSize: 12 },
-  card: {
+  screen: {
+    flex: 1,
+    backgroundColor: '#020617',
+    paddingTop: ANDROID_TOP_INSET,
+  },
+  authWrap: {
+    flex: 1,
+    justifyContent: 'center',
+    padding: 20,
+    gap: 18,
+  },
+  authLogoRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    justifyContent: 'center',
+  },
+  logoMark: {
+    width: 48,
+    height: 48,
+    borderRadius: 14,
+    backgroundColor: '#f59e0b',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  logoText: { color: '#020617', fontWeight: '900', fontSize: 20 },
+  authBrand: { color: '#f8fafc', fontSize: 22, fontWeight: '900', letterSpacing: 0.5 },
+  authTagline: { color: '#94a3b8', fontSize: 12 },
+
+  // TOP HEADER
+  topHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 16,
+    paddingBottom: 12,
+    borderBottomWidth: 1,
+    borderBottomColor: '#0f172a',
+  },
+  headerLeft: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  logoMarkSm: {
+    width: 36,
+    height: 36,
+    borderRadius: 10,
+    backgroundColor: '#f59e0b',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  logoTextSm: { color: '#020617', fontWeight: '900', fontSize: 15 },
+  headerBrand: { color: '#f8fafc', fontSize: 16, fontWeight: '800' },
+  headerGreeting: { color: '#94a3b8', fontSize: 12 },
+  headerRight: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  gpsPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: '#064e3b55',
+    borderWidth: 1,
+    borderColor: '#10b98155',
+    paddingHorizontal: 9,
+    paddingVertical: 6,
+    borderRadius: 999,
+  },
+  gpsPillText: { color: '#6ee7b7', fontSize: 11, fontWeight: '700' },
+  iconBtn: {
+    width: 34,
+    height: 34,
+    borderRadius: 10,
     backgroundColor: '#0f172a',
-    borderRadius: 16,
-    padding: 16,
     borderWidth: 1,
     borderColor: '#1e293b',
+    alignItems: 'center',
+    justifyContent: 'center',
   },
-  sectionTitle: { color: '#f8fafc', fontSize: 15, fontWeight: '700', marginBottom: 8 },
-  meta: { color: '#cbd5e1', fontSize: 13, marginBottom: 4 },
-  fareText: { color: '#10b981', fontSize: 18, fontWeight: '800', marginVertical: 6 },
-  catChip: {
+
+  scrollContent: {
+    padding: 16,
+    paddingBottom: 28,
+    gap: 14,
+  },
+  sectionHeaderRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  sectionLabel: { color: '#94a3b8', fontSize: 11, fontWeight: '800', letterSpacing: 1 },
+  sectionHint: { color: '#64748b', fontSize: 11 },
+
+  // VEHICLE GRID
+  vehicleGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 10,
+  },
+  vehicleCard: {
+    flexGrow: 1,
+    minWidth: '30%',
     backgroundColor: '#0f172a',
     borderWidth: 1,
-    borderColor: '#334155',
-    borderRadius: 12,
-    paddingHorizontal: 14,
-    paddingVertical: 10,
-    marginRight: 10,
-  },
-  catChipActive: { backgroundColor: '#f59e0b', borderColor: '#f59e0b' },
-  catTitle: { color: '#f8fafc', fontWeight: '700', fontSize: 13 },
-  catSub: { color: '#94a3b8', fontSize: 11, marginTop: 2 },
-  otpBanner: {
-    backgroundColor: '#1e293b',
-    borderRadius: 12,
+    borderColor: '#1e293b',
+    borderRadius: 16,
     padding: 12,
-    alignItems: 'center',
-    marginBottom: 10,
-    borderWidth: 1,
+    gap: 6,
+  },
+  vehicleCardActive: {
     borderColor: '#f59e0b',
+    backgroundColor: '#451a0366',
   },
-  otpLabel: { color: '#f59e0b', fontSize: 11, fontWeight: '700' },
-  otpCode: { color: '#fff', fontSize: 28, fontWeight: '900', letterSpacing: 6, marginTop: 4 },
-  liveBox: {
+  vehicleIconBox: {
+    width: 36,
+    height: 36,
+    borderRadius: 10,
     backgroundColor: '#1e293b',
-    borderRadius: 10,
-    padding: 10,
-    marginVertical: 8,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
-  liveTitle: { color: '#38bdf8', fontSize: 12, fontWeight: '700', marginBottom: 4 },
-  estimateBox: {
-    backgroundColor: '#022c22',
-    borderRadius: 10,
-    padding: 10,
-    marginTop: 10,
+  vehicleIconBoxActive: {
+    backgroundColor: '#f59e0b',
+  },
+  vehicleName: { color: '#f8fafc', fontWeight: '700', fontSize: 13 },
+  vehicleRate: { color: '#fbbf24', fontSize: 11, fontWeight: '600' },
+
+  // CARDS & INPUTS
+  card: {
+    backgroundColor: '#0f172a',
+    borderWidth: 1,
+    borderColor: '#1e293b',
+    borderRadius: 18,
+    padding: 15,
+    gap: 10,
+  },
+  sectionTitle: { color: '#f8fafc', fontSize: 15, fontWeight: '800' },
+  mutedText: { color: '#94a3b8', fontSize: 12 },
+  rowBetween: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  amberTiny: { color: '#fbbf24', fontSize: 11, fontWeight: '700' },
+  amberPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: '#f59e0b22',
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 999,
+  },
+  amberPillText: { color: '#fbbf24', fontSize: 11, fontWeight: '700' },
+
+  // CAB TIER ROWS
+  cabRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    backgroundColor: '#020617',
+    borderWidth: 1,
+    borderColor: '#1e293b',
+    borderRadius: 14,
+    padding: 12,
+  },
+  cabRowActive: {
+    borderColor: '#f59e0b',
+    backgroundColor: '#451a0355',
+  },
+  cabIconWrap: {
+    width: 40,
+    height: 40,
+    borderRadius: 12,
+    backgroundColor: '#0f172a',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  cabTitleRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  cabName: { color: '#f8fafc', fontWeight: '700', fontSize: 14 },
+  seatBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 3,
+    backgroundColor: '#1e293b',
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 6,
+  },
+  seatBadgeText: { color: '#cbd5e1', fontSize: 10, fontWeight: '700' },
+  cabDesc: { color: '#94a3b8', fontSize: 11, marginTop: 2 },
+  cabPrice: { color: '#fbbf24', fontWeight: '800', fontSize: 14 },
+  cabSubPrice: { color: '#94a3b8', fontSize: 10, marginTop: 2 },
+
+  // LOCATION INPUTS
+  locateBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: '#f59e0b1a',
+    borderWidth: 1,
+    borderColor: '#f59e0b66',
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 999,
+  },
+  locateBtnText: { color: '#fbbf24', fontSize: 11, fontWeight: '700' },
+  locStatusText: { color: '#6ee7b7', fontSize: 11 },
+  inputRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    backgroundColor: '#1e293b',
+    borderRadius: 12,
+    paddingHorizontal: 12,
+  },
+  dot: { width: 9, height: 9, borderRadius: 5 },
+  routeInput: {
+    flex: 1,
+    color: '#f8fafc',
+    paddingVertical: 12,
+    fontSize: 14,
   },
   input: {
     backgroundColor: '#1e293b',
-    color: '#fff',
-    borderRadius: 10,
-    padding: 12,
-    marginTop: 10,
+    color: '#f8fafc',
+    borderRadius: 12,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
     fontSize: 14,
   },
+  suggestionRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: '#020617',
+    borderWidth: 1,
+    borderColor: '#334155',
+    borderRadius: 10,
+    padding: 10,
+  },
+  suggestionText: { color: '#e2e8f0', fontSize: 12, flex: 1 },
+
+  // CHIPS & SEGMENTS
+  segmentWrap: {
+    flexDirection: 'row',
+    backgroundColor: '#020617',
+    borderRadius: 12,
+    padding: 4,
+    gap: 4,
+  },
+  segmentBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingVertical: 9,
+    borderRadius: 9,
+  },
+  segmentBtnActive: { backgroundColor: '#f59e0b' },
+  segmentText: { color: '#94a3b8', fontWeight: '700', fontSize: 13 },
+  segmentTextActive: { color: '#020617' },
+  fieldLabel: { color: '#94a3b8', fontSize: 12, fontWeight: '600', marginTop: 2 },
+  chipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  miniChip: {
+    backgroundColor: '#020617',
+    borderWidth: 1,
+    borderColor: '#334155',
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 10,
+  },
+  miniChipActive: { backgroundColor: '#f59e0b', borderColor: '#f59e0b' },
+  miniChipText: { color: '#cbd5e1', fontSize: 12, fontWeight: '700' },
+  miniChipTextActive: { color: '#020617' },
+
+  // PAYMENT & ESTIMATE
+  payRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 2 },
+  payLabel: { color: '#94a3b8', fontSize: 12, fontWeight: '600' },
+  payChip: {
+    borderWidth: 1,
+    borderColor: '#334155',
+    paddingHorizontal: 12,
+    paddingVertical: 5,
+    borderRadius: 8,
+  },
+  payChipActive: { borderColor: '#10b981', backgroundColor: '#064e3b55' },
+  payChipText: { color: '#94a3b8', fontSize: 12, fontWeight: '700' },
+  payChipTextActive: { color: '#6ee7b7' },
+  estimateBox: {
+    backgroundColor: '#020617',
+    borderWidth: 1,
+    borderColor: '#f59e0b55',
+    borderRadius: 14,
+    padding: 12,
+    gap: 4,
+  },
+  fareHero: { color: '#fbbf24', fontSize: 20, fontWeight: '900' },
+  meta: { color: '#cbd5e1', fontSize: 12, lineHeight: 18 },
+
+  // BUTTONS
+  ctaRow: { flexDirection: 'row', gap: 10, marginTop: 4 },
   primaryBtn: {
     backgroundColor: '#f59e0b',
-    borderRadius: 10,
+    borderRadius: 12,
     paddingVertical: 13,
     alignItems: 'center',
-    marginTop: 12,
+    justifyContent: 'center',
   },
   primaryBtnText: { color: '#020617', fontWeight: '800', fontSize: 14 },
   secondaryBtn: {
     backgroundColor: '#1e293b',
-    borderRadius: 10,
+    borderRadius: 12,
     paddingVertical: 13,
     alignItems: 'center',
-    marginTop: 12,
+    justifyContent: 'center',
   },
   secondaryBtnText: { color: '#e2e8f0', fontWeight: '700', fontSize: 14 },
+  ghostBtn: { paddingVertical: 10, alignItems: 'center' },
+  ghostBtnText: { color: '#fbbf24', fontSize: 13, fontWeight: '600' },
+  dangerBtn: {
+    backgroundColor: '#450a0a',
+    borderWidth: 1,
+    borderColor: '#ef444466',
+    borderRadius: 12,
+    paddingVertical: 12,
+    alignItems: 'center',
+  },
+  dangerBtnText: { color: '#fca5a5', fontWeight: '700', fontSize: 14 },
+
+  // ACTIVE BOOKING EXTRAS
+  statusChip: {
+    backgroundColor: '#f59e0b22',
+    borderRadius: 999,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+  },
+  statusChipText: { color: '#fbbf24', fontSize: 11, fontWeight: '800' },
+  scheduleBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: '#1e293b',
+    padding: 8,
+    borderRadius: 10,
+  },
+  scheduleBadgeText: { color: '#fde68a', fontSize: 12, fontWeight: '600' },
+  otpBanner: {
+    backgroundColor: '#451a03',
+    borderColor: '#f59e0b',
+    borderWidth: 1.5,
+    borderRadius: 14,
+    padding: 12,
+    alignItems: 'center',
+  },
+  otpLabel: { color: '#fde68a', fontSize: 10, fontWeight: '800', letterSpacing: 0.6 },
+  otpCode: { color: '#fbbf24', fontSize: 32, fontWeight: '900', letterSpacing: 10, marginTop: 4 },
+  routeSummary: { gap: 4 },
+  liveBox: {
+    backgroundColor: '#022c22',
+    borderColor: '#10b98155',
+    borderWidth: 1,
+    borderRadius: 12,
+    padding: 12,
+    gap: 4,
+  },
+  liveTitle: { color: '#34d399', fontWeight: '800', fontSize: 13 },
+
+  // BOTTOM NAVIGATION BAR
+  bottomNav: {
+    flexDirection: 'row',
+    backgroundColor: '#0f172a',
+    borderTopWidth: 1,
+    borderTopColor: '#1e293b',
+    paddingTop: 8,
+    paddingBottom: Platform.OS === 'android' ? 14 : 18,
+    paddingHorizontal: 8,
+  },
+  navItem: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 3,
+    paddingVertical: 4,
+    borderRadius: 12,
+  },
+  navItemActive: {
+    backgroundColor: '#f59e0b18',
+  },
+  navLabel: { color: '#94a3b8', fontSize: 11, fontWeight: '700' },
+  navLabelActive: { color: '#f59e0b' },
+
+  // HISTORY MODAL
+  modalOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(2, 6, 23, 0.78)',
+    justifyContent: 'flex-end',
+  },
+  modalSheet: {
+    backgroundColor: '#0f172a',
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
+    borderTopWidth: 1,
+    borderColor: '#1e293b',
+    padding: 20,
+    paddingBottom: 32,
+  },
+  historyItem: {
+    borderTopWidth: 1,
+    borderTopColor: '#1e293b',
+    paddingVertical: 12,
+    gap: 3,
+  },
+  historyTitle: { color: '#f8fafc', fontWeight: '700', fontSize: 13 },
+  historyFare: { color: '#10b981', fontWeight: '800', fontSize: 13 },
 });
