@@ -12,7 +12,7 @@ on:
       api_url:
         description: "Live API URL baked into the APKs"
         required: false
-        default: "https://54-206-253-130.sslip.io"
+        default: "https://api.bookawheel.com"
 
 permissions:
   contents: write
@@ -56,14 +56,14 @@ jobs:
       - name: Expo Prebuild (Android)
         working-directory: ${{ matrix.app_dir }}
         env:
-          EXPO_PUBLIC_API_URL: ${{ github.event.inputs.api_url || 'https://54-206-253-130.sslip.io' }}
+          EXPO_PUBLIC_API_URL: ${{ github.event.inputs.api_url || 'https://api.bookawheel.com' }}
           CI: "1"
         run: npx expo prebuild --platform android --clean --no-install
 
       - name: Build release APK (self-signed for temporary testing)
         working-directory: ${{ matrix.app_dir }}/android
         env:
-          EXPO_PUBLIC_API_URL: ${{ github.event.inputs.api_url || 'https://54-206-253-130.sslip.io' }}
+          EXPO_PUBLIC_API_URL: ${{ github.event.inputs.api_url || 'https://api.bookawheel.com' }}
           NODE_ENV: production
         run: |
           chmod +x gradlew
@@ -100,7 +100,7 @@ jobs:
           tag_name: latest-apk
           name: BookAWheel Android APKs (Live AWS)
           body: |
-            Temporary live-connected Android APKs built directly from GitHub Actions and wired to the live AWS API (`https://54-206-253-130.sslip.io`).
+            Temporary live-connected Android APKs built directly from GitHub Actions and wired to the live AWS API (`https://api.bookawheel.com`).
 
             ### Downloads
             - **BookAWheel-Customer.apk** — Book Auto, Car, Van, JCB & Tractor
