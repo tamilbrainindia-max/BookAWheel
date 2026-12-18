@@ -31,6 +31,13 @@ import {
   stopDriverGpsTracking,
 } from './src/lib/locationTask';
 import { initNotifications, notifyOutsideApp } from './src/lib/notifications';
+import {
+  authenticateWithDeviceLock,
+  clearSession,
+  loadSession,
+  SavedSession,
+  saveSession,
+} from './src/lib/authSession';
 
 type DriverTab = 'JOBS' | 'PREBOOK' | 'EARNINGS';
 
@@ -55,6 +62,8 @@ function formatElapsed(startedAt?: string | null): string {
 
 export default function App() {
   const [token, setToken] = useState<string | null>(null);
+  const [savedSession, setSavedSession] = useState<SavedSession | null>(null);
+  const [bootingSession, setBootingSession] = useState(true);
   const [authMode, setAuthMode] = useState<'login' | 'register'>('login');
   const [nameInput, setNameInput] = useState('');
   const [phone, setPhone] = useState('');
@@ -97,12 +106,52 @@ export default function App() {
 
   const socketRef = useRef<Socket | null>(null);
 
-  // Auto-check for newer Driver APK release on startup
+  // Auto-check for newer Driver APK release + restore encrypted session with Fingerprint / Phone Lock
   useEffect(() => {
     void checkForAppUpdate('driver').then((info) => {
       if (info?.hasUpdate) setUpdateInfo(info);
     });
+    void (async () => {
+      const existing = await loadSession();
+      if (existing) {
+        setSavedSession(existing);
+        setBootingSession(false);
+        const ok = await authenticateWithDeviceLock('Unlock BookAWheel Driver');
+        if (ok) {
+          try {
+            setToken(existing.token);
+            setDriverName(existing.name);
+            await loadProfile(existing.token);
+            setSavedSession(null);
+          } catch {
+            await clearSession();
+            setToken(null);
+            setSavedSession(null);
+          }
+        }
+      } else {
+        setBootingSession(false);
+      }
+    })();
   }, []);
+
+  async function unlockSavedSession() {
+    if (!savedSession) return;
+    const ok = await authenticateWithDeviceLock('Unlock BookAWheel Driver');
+    if (ok) {
+      try {
+        setToken(savedSession.token);
+        setDriverName(savedSession.name);
+        await loadProfile(savedSession.token);
+        setSavedSession(null);
+      } catch {
+        await clearSession();
+        setToken(null);
+        setSavedSession(null);
+        Alert.alert('Session Expired', 'Please sign in again.');
+      }
+    }
+  }
 
   // Live 1-second timer tick for JCB/Tractor hourly jobs while IN_PROGRESS
   useEffect(() => {
@@ -141,6 +190,7 @@ export default function App() {
         Alert.alert('Access Denied', 'Please sign in with a Driver account');
         return;
       }
+      await saveSession({ token: res.token, name: res.user.name, phone: res.user.phone || phone.trim() });
       setToken(res.token);
       setDriverName(res.user.name);
       await loadProfile(res.token);
@@ -164,6 +214,7 @@ export default function App() {
           role: 'DRIVER',
         }),
       });
+      await saveSession({ token: res.token, name: res.user.name, phone: res.user.phone || phone.trim() });
       setToken(res.token);
       setDriverName(res.user.name);
       await loadProfile(res.token);
@@ -450,6 +501,7 @@ export default function App() {
             try {
               await stopDriverGpsTracking();
               await apiRequest('/api/v1/auth/me', token, { method: 'DELETE' });
+              await clearSession();
               setIsOnline(false);
               setActiveBooking(null);
               setToken(null);
@@ -463,8 +515,66 @@ export default function App() {
     );
   }
 
-  // ==================== LOGIN / REGISTER ====================
+  // ==================== BIOMETRIC LOCK / LOGIN ====================
   if (!token) {
+    if (bootingSession) {
+      return (
+        <SafeAreaView style={styles.screen}>
+          <StatusBar style="light" />
+          <View style={styles.authWrap}>
+            <View style={styles.authLogoRow}>
+              <View style={styles.logoMark}>
+                <Text style={styles.logoText}>BW</Text>
+              </View>
+              <Text style={styles.authBrand}>BOOKAWHEEL DRIVER</Text>
+            </View>
+          </View>
+        </SafeAreaView>
+      );
+    }
+
+    if (savedSession) {
+      return (
+        <SafeAreaView style={styles.screen}>
+          <StatusBar style="light" />
+          <View style={styles.authWrap}>
+            <View style={styles.authLogoRow}>
+              <View style={styles.logoMark}>
+                <Text style={styles.logoText}>BW</Text>
+              </View>
+              <View>
+                <Text style={styles.authBrand}>BOOKAWHEEL DRIVER</Text>
+                <Text style={styles.authTagline}>Welcome back, {savedSession.name}</Text>
+              </View>
+            </View>
+
+            <View style={[styles.card, { alignItems: 'center', paddingVertical: 26 }]}>
+              <Ionicons name="finger-print" size={56} color="#f59e0b" />
+              <Text style={[styles.sectionTitle, { marginTop: 8 }]}>Driver App Locked</Text>
+              <Text style={[styles.mutedText, { textAlign: 'center' }]}>
+                Use your phone fingerprint, face unlock, or screen lock PIN to continue.
+              </Text>
+              <TouchableOpacity
+                style={[styles.primaryBtn, { width: '100%', marginTop: 10 }]}
+                onPress={unlockSavedSession}
+              >
+                <Text style={styles.primaryBtnText}>Unlock with Fingerprint / Phone Lock</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={styles.ghostBtn}
+                onPress={async () => {
+                  await clearSession();
+                  setSavedSession(null);
+                }}
+              >
+                <Text style={styles.ghostBtnText}>Switch Account / Sign In with PIN</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </SafeAreaView>
+      );
+    }
+
     return (
       <SafeAreaView style={styles.screen}>
         <StatusBar style="light" />
@@ -593,8 +703,10 @@ export default function App() {
 
           <TouchableOpacity
             style={styles.iconBtn}
-            onPress={() => {
-              void stopDriverGpsTracking();
+            onPress={async () => {
+              await stopDriverGpsTracking();
+              await clearSession();
+              setSavedSession(null);
               setIsOnline(false);
               setToken(null);
               setActiveBooking(null);

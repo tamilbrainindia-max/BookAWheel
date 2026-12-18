@@ -24,6 +24,13 @@ import {
   downloadAppUpdate,
 } from './src/lib/appUpdate';
 import { initNotifications, notifyOutsideApp } from './src/lib/notifications';
+import {
+  authenticateWithDeviceLock,
+  clearSession,
+  loadSession,
+  SavedSession,
+  saveSession,
+} from './src/lib/authSession';
 
 type BottomTab = 'PASSENGER' | 'NON_PASSENGER' | 'PREBOOK';
 type VehicleGroup = 'PASSENGER' | 'NON_PASSENGER';
@@ -127,6 +134,8 @@ const ANDROID_TOP_INSET = Platform.OS === 'android' ? (RNStatusBar.currentHeight
 
 export default function App() {
   const [token, setToken] = useState<string | null>(null);
+  const [savedSession, setSavedSession] = useState<SavedSession | null>(null);
+  const [bootingSession, setBootingSession] = useState(true);
   const [authMode, setAuthMode] = useState<'login' | 'register'>('login');
   const [nameInput, setNameInput] = useState('');
   const [phone, setPhone] = useState('');
@@ -205,7 +214,41 @@ export default function App() {
     void checkForAppUpdate('customer').then((info) => {
       if (info?.hasUpdate) setUpdateInfo(info);
     });
+    void (async () => {
+      const existing = await loadSession();
+      if (existing) {
+        setSavedSession(existing);
+        setBootingSession(false);
+        const ok = await authenticateWithDeviceLock('Unlock BookAWheel');
+        if (ok) {
+          try {
+            await initAfterAuth(existing.token, existing.name);
+            setSavedSession(null);
+          } catch {
+            await clearSession();
+            setSavedSession(null);
+          }
+        }
+      } else {
+        setBootingSession(false);
+      }
+    })();
   }, []);
+
+  async function unlockSavedSession() {
+    if (!savedSession) return;
+    const ok = await authenticateWithDeviceLock('Unlock BookAWheel');
+    if (ok) {
+      try {
+        await initAfterAuth(savedSession.token, savedSession.name);
+        setSavedSession(null);
+      } catch {
+        await clearSession();
+        setSavedSession(null);
+        Alert.alert('Session Expired', 'Please sign in again.');
+      }
+    }
+  }
 
   async function handleManualUpdateCheck() {
     const info = await checkForAppUpdate('customer');
@@ -353,6 +396,7 @@ export default function App() {
         method: 'POST',
         body: JSON.stringify({ phone: phone.trim(), pin: pin.trim() }),
       });
+      await saveSession({ token: res.token, name: res.user.name, phone: res.user.phone || phone.trim() });
       await initAfterAuth(res.token, res.user.name);
     } catch (err) {
       Alert.alert('Login Failed', (err as Error).message);
@@ -374,6 +418,7 @@ export default function App() {
           role: 'CUSTOMER',
         }),
       });
+      await saveSession({ token: res.token, name: res.user.name, phone: res.user.phone || phone.trim() });
       await initAfterAuth(res.token, res.user.name);
     } catch (err) {
       Alert.alert('Registration Failed', (err as Error).message);
@@ -577,6 +622,7 @@ export default function App() {
           onPress: async () => {
             try {
               await apiRequest('/api/v1/auth/me', token, { method: 'DELETE' });
+              await clearSession();
               setHistoryOpen(false);
               setActiveBooking(null);
               setToken(null);
@@ -590,8 +636,66 @@ export default function App() {
     );
   }
 
-  // ==================== LOGIN / REGISTER SCREEN ====================
+  // ==================== BIOMETRIC LOCK / LOGIN SCREEN ====================
   if (!token) {
+    if (bootingSession) {
+      return (
+        <SafeAreaView style={styles.screen}>
+          <StatusBar style="light" />
+          <View style={styles.authWrap}>
+            <View style={styles.authLogoRow}>
+              <View style={styles.logoMark}>
+                <Text style={styles.logoText}>BW</Text>
+              </View>
+              <Text style={styles.authBrand}>BOOKAWHEEL</Text>
+            </View>
+          </View>
+        </SafeAreaView>
+      );
+    }
+
+    if (savedSession) {
+      return (
+        <SafeAreaView style={styles.screen}>
+          <StatusBar style="light" />
+          <View style={styles.authWrap}>
+            <View style={styles.authLogoRow}>
+              <View style={styles.logoMark}>
+                <Text style={styles.logoText}>BW</Text>
+              </View>
+              <View>
+                <Text style={styles.authBrand}>BOOKAWHEEL</Text>
+                <Text style={styles.authTagline}>Welcome back, {savedSession.name}</Text>
+              </View>
+            </View>
+
+            <View style={[styles.card, { alignItems: 'center', paddingVertical: 26 }]}>
+              <Ionicons name="finger-print" size={56} color="#f59e0b" />
+              <Text style={[styles.sectionTitle, { marginTop: 8 }]}>App Locked</Text>
+              <Text style={[styles.mutedText, { textAlign: 'center' }]}>
+                Use your phone fingerprint, face unlock, or screen lock PIN to continue.
+              </Text>
+              <TouchableOpacity
+                style={[styles.primaryBtn, { width: '100%', marginTop: 10 }]}
+                onPress={unlockSavedSession}
+              >
+                <Text style={styles.primaryBtnText}>Unlock with Fingerprint / Phone Lock</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={styles.ghostBtn}
+                onPress={async () => {
+                  await clearSession();
+                  setSavedSession(null);
+                }}
+              >
+                <Text style={styles.ghostBtnText}>Switch Account / Sign In with PIN</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </SafeAreaView>
+      );
+    }
+
     return (
       <SafeAreaView style={styles.screen}>
         <StatusBar style="light" />
@@ -720,7 +824,9 @@ export default function App() {
 
           <TouchableOpacity
             style={styles.iconBtn}
-            onPress={() => {
+            onPress={async () => {
+              await clearSession();
+              setSavedSession(null);
               setToken(null);
               setActiveBooking(null);
               setEstimate(null);
