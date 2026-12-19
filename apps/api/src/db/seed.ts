@@ -101,7 +101,7 @@ async function seed() {
       name: 'Acting Driver',
       vehicle_group: 'PASSENGER',
       capacity_label: 'Your Own Vehicle',
-      sort_order: 6,
+      sort_order: 99,
       booking_mode: 'HOURLY_SITE',
       base_fare: 0,
       per_km_rate: 0,

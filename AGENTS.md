@@ -74,3 +74,12 @@ Constraints for each level:
 - MUST flag best practices and explain trade-offs
 - MUST still execute the user's choice if they disagree with a suggestion
 <!-- END AWS Agent Toolkit rules -->
+
+# BookAWheel Project Engineering Rules (Persistent Memory)
+
+- **Saved Help Level:** `HIGH` (explain what each step does and why, suggest better approaches when applicable, and flag best practices & trade-offs).
+- **Mandatory Testing & Security Gate on Every Code Change:**
+  - Whenever ANY code change is made (backend API, Admin Panel, Customer App, Driver App, or Website), you MUST write or update proper automated test cases covering the new/modified functionality (happy path + edge cases + negative/validation tests) in `apps/api/tests/full.platform.audit.test.ts` (or a dedicated test file under `apps/api/tests/`).
+  - You MUST run the full automated test suite AND security checks (RBAC/auth isolation, input validation, file upload MIME/size enforcement, private S3 access checks, `npm audit --omit=dev`, and secret/git hygiene check ensuring `.env`, `AGENTS.md`, `CLAUDE.md`, and private keys are never staged) before marking any coding task complete.
+  - Never commit or push unless the user asks or approves, and never leave failing tests or unresolved production security advisories unaddressed.
+

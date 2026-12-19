@@ -13,7 +13,7 @@ import {
   View,
 } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
-import { Ionicons } from '@expo/vector-icons';
+import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
 import * as Location from 'expo-location';
 import { io, Socket } from 'socket.io-client';
 import { API_BASE, apiRequest } from './src/lib/api';
@@ -129,20 +129,30 @@ function classifyGroup(cat: any): VehicleGroup {
   return 'PASSENGER';
 }
 
-function getVehicleIcon(slug: string): keyof typeof Ionicons.glyphMap {
+function getVehicleIcon(slug: string): keyof typeof MaterialCommunityIcons.glyphMap {
   switch (slug) {
     case 'auto':
-      return 'bicycle-outline';
+      return 'rickshaw';
     case 'car':
-      return 'car-sport';
+      return 'car-hatchback';
+    case 'car-sedan':
+      return 'car-sedan';
+    case 'car-suv':
+      return 'car-estate';
     case 'van':
-      return 'bus';
-    case 'jcb':
-      return 'construct';
-    case 'tractor':
-      return 'trail-sign';
+      return 'van-passenger';
     case 'acting-driver':
-      return 'person';
+      return 'steering';
+    case 'load-auto':
+      return 'truck-delivery-outline';
+    case 'tempo-goods':
+      return 'truck-pickup';
+    case 'lorry':
+      return 'dump-truck';
+    case 'tractor':
+      return 'tractor-variant';
+    case 'jcb':
+      return 'excavator';
     default:
       return 'car';
   }
@@ -316,7 +326,15 @@ export default function App() {
     activeTab === 'PREBOOK' ? prebookGroup : activeTab;
 
   const filteredCategories = useMemo(() => {
-    return categories.filter((c) => classifyGroup(c) === currentGroup);
+    return categories
+      .filter((c) => classifyGroup(c) === currentGroup)
+      .sort((a, b) => {
+        const aOrder =
+          String(a.slug || '').toLowerCase() === 'acting-driver' ? 999 : (a.sortOrder ?? 10);
+        const bOrder =
+          String(b.slug || '').toLowerCase() === 'acting-driver' ? 999 : (b.sortOrder ?? 10);
+        return aOrder - bOrder;
+      });
   }, [categories, currentGroup]);
 
   // Keep selectedCat synced with the active Passenger / Non-Passenger filter
@@ -1291,9 +1309,9 @@ export default function App() {
                     style={[styles.vehicleCard, active && styles.vehicleCardActive]}
                   >
                     <View style={[styles.vehicleIconBox, active && styles.vehicleIconBoxActive]}>
-                      <Ionicons
+                      <MaterialCommunityIcons
                         name={getVehicleIcon(slug)}
-                        size={20}
+                        size={24}
                         color={active ? '#020617' : '#fbbf24'}
                       />
                     </View>
@@ -2090,17 +2108,18 @@ const styles = StyleSheet.create({
   vehicleGrid: {
     flexDirection: 'row',
     flexWrap: 'wrap',
-    gap: 10,
+    justifyContent: 'space-between',
+    rowGap: 10,
   },
   vehicleCard: {
-    flexGrow: 1,
-    minWidth: '30%',
+    width: '48.2%',
+    height: 112,
+    justifyContent: 'space-between',
     backgroundColor: '#0f172a',
     borderWidth: 1,
     borderColor: '#1e293b',
     borderRadius: 16,
     padding: 12,
-    gap: 6,
   },
   vehicleCardActive: {
     borderColor: '#f59e0b',

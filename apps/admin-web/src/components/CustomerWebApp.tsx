@@ -1,8 +1,9 @@
 import { FormEvent, useEffect, useRef, useState } from 'react';
 import { io, Socket } from 'socket.io-client';
-import { Calendar, Car, Clock, KeyRound, Map, MapPin, Navigation, Star } from 'lucide-react';
+import { Calendar, Clock, KeyRound, Map, MapPin, Navigation, Star } from 'lucide-react';
 import { SOCKET_URL } from '../lib/api';
 import { CustomerMapPicker } from './CustomerMapPicker';
+import { VehicleIcon } from './VehicleIcon';
 
 async function customerFetch<T>(
   path: string,
@@ -789,10 +790,15 @@ export function CustomerWebApp({ onBackToAdmin }: { onBackToAdmin: () => void })
               </button>
             </div>
 
-            {/* Tap 2: Filtered Vehicle Cards (5 clean cards per group!) */}
-            <div className="grid grid-cols-2 gap-2">
+            {/* Tap 2: Uniform Equal-Size Vehicle Cards (Acting Driver always LAST) */}
+            <div className="grid grid-cols-2 gap-2.5">
               {categories
                 .filter((cat) => (cat.vehicleGroup || 'PASSENGER') === vehicleGroup)
+                .sort((a, b) => {
+                  const aOrder = a.slug === 'acting-driver' ? 999 : (a.sortOrder ?? 10);
+                  const bOrder = b.slug === 'acting-driver' ? 999 : (b.sortOrder ?? 10);
+                  return aOrder - bOrder;
+                })
                 .map((cat) => {
                   const active = selectedCat?.id === cat.id;
                   return (
@@ -802,24 +808,31 @@ export function CustomerWebApp({ onBackToAdmin }: { onBackToAdmin: () => void })
                         setSelectedCat(cat);
                         setEstimate(null);
                       }}
-                      className={`rounded-xl border p-3 text-left transition ${
+                      className={`flex min-h-[124px] h-full flex-col justify-between rounded-xl border p-3 text-left transition ${
                         active
-                          ? 'border-amber-500 bg-amber-500/15 text-white'
+                          ? 'border-amber-500 bg-amber-500/15 text-white shadow-md shadow-amber-500/10'
                           : 'border-slate-800 bg-slate-900 text-slate-300 hover:border-slate-700'
                       }`}
                     >
-                      <div className="flex items-center gap-1.5 text-xs font-bold">
-                        <Car className="h-3.5 w-3.5 text-amber-400" /> {cat.name}
-                      </div>
-                      {cat.capacityLabel && (
-                        <div className="mt-0.5 text-[10px] font-semibold text-sky-400">
-                          {cat.capacityLabel}
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="flex h-10 w-12 shrink-0 items-center justify-center rounded-lg bg-slate-950/70 border border-slate-800/80">
+                          <VehicleIcon slug={cat.slug} icon={cat.icon} className="h-7 w-10" />
                         </div>
-                      )}
-                      <div className="mt-1 text-[11px] text-slate-400">
-                        {cat.bookingMode === 'HOURLY_SITE'
-                          ? `₹${cat.perHourRate}/hr + ₹${cat.mobilizationFee} mob.`
-                          : `Base ₹${cat.baseFare} • ₹${cat.perKmRate}/km`}
+                        {cat.capacityLabel && (
+                          <span className="rounded bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-sky-300 text-right leading-tight">
+                            {cat.capacityLabel}
+                          </span>
+                        )}
+                      </div>
+                      <div className="mt-2">
+                        <div className="text-xs font-extrabold leading-snug text-white line-clamp-1">
+                          {cat.name}
+                        </div>
+                        <div className="mt-0.5 text-[11px] font-medium text-emerald-400">
+                          {cat.bookingMode === 'HOURLY_SITE'
+                            ? `₹${cat.perHourRate}/hr + ₹${cat.mobilizationFee} mob.`
+                            : `Base ₹${cat.baseFare} • ₹${cat.perKmRate}/km`}
+                        </div>
                       </div>
                     </button>
                   );

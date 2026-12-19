@@ -18,6 +18,7 @@ import { apiFetch, getToken, setToken, SOCKET_URL } from './lib/api';
 import { FleetMap, FleetVehicle } from './components/FleetMap';
 import { DriverWebApp } from './components/DriverWebApp';
 import { CustomerWebApp } from './components/CustomerWebApp';
+import { VehicleIcon } from './components/VehicleIcon';
 
 type Tab = 'overview' | 'drivers' | 'prebookings' | 'collections' | 'bookings' | 'pricing';
 
@@ -1228,22 +1229,27 @@ export function App() {
                       }`}
                     >
                       <div className="mb-3 flex items-center justify-between gap-2">
-                        <div>
-                          <div className="flex items-center gap-2">
-                            <h3 className="font-bold text-white">{cat.name}</h3>
-                            <span
-                              className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
-                                cat.vehicleGroup === 'NON_PASSENGER'
-                                  ? 'bg-sky-500/20 text-sky-300'
-                                  : 'bg-amber-500/20 text-amber-300'
-                              }`}
-                            >
-                              {cat.vehicleGroup}
+                        <div className="flex items-center gap-3">
+                          <div className="flex h-10 w-12 shrink-0 items-center justify-center rounded-lg border border-slate-800 bg-slate-950/70">
+                            <VehicleIcon slug={cat.slug} icon={cat.icon} className="h-7 w-10" />
+                          </div>
+                          <div>
+                            <div className="flex items-center gap-2">
+                              <h3 className="font-bold text-white">{cat.name}</h3>
+                              <span
+                                className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                                  cat.vehicleGroup === 'NON_PASSENGER'
+                                    ? 'bg-sky-500/20 text-sky-300'
+                                    : 'bg-amber-500/20 text-amber-300'
+                                }`}
+                              >
+                                {cat.vehicleGroup}
+                              </span>
+                            </div>
+                            <span className="text-xs text-slate-400">
+                              {cat.capacityLabel} • {cat.bookingMode}
                             </span>
                           </div>
-                          <span className="text-xs text-slate-400">
-                            {cat.capacityLabel} • {cat.bookingMode}
-                          </span>
                         </div>
                         <div className="flex gap-1.5">
                           <button

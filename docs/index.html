@@ -706,12 +706,12 @@
             </div>
 
             <div class="vehicle-tabs" id="vtabs" style="grid-template-columns: repeat(3, 1fr);">
-              <button class="vtab active" data-type="auto">🛺 Auto</button>
-              <button class="vtab" data-type="sedan">🚗 Sedan</button>
-              <button class="vtab" data-type="suv">🚙 SUV 7-Seat</button>
-              <button class="vtab" data-type="loadauto">📦 Load Auto</button>
-              <button class="vtab" data-type="tempo">🚛 Tempo/Lorry</button>
-              <button class="vtab" data-type="jcb">🚜 JCB</button>
+              <button class="vtab active" data-type="auto">Auto</button>
+              <button class="vtab" data-type="sedan">Sedan</button>
+              <button class="vtab" data-type="suv">SUV 7-Seat</button>
+              <button class="vtab" data-type="tempo">Load / Tempo</button>
+              <button class="vtab" data-type="jcb">JCB</button>
+              <button class="vtab" data-type="acting">Acting Driver</button>
             </div>
 
             <div class="est-box">
@@ -839,14 +839,16 @@
             site machinery.
           </p>
           <div style="display: inline-flex; gap: 8px; margin-top: 22px; background: rgba(15,23,42,0.85); padding: 6px; border-radius: 14px; border: 1px solid var(--border);">
-            <button class="vtab active" id="flt-passenger" style="padding: 10px 20px;">🚗 Passenger Vehicles (5)</button>
-            <button class="vtab" id="flt-nonpassenger" style="padding: 10px 20px;">🚜 Non-Passenger: Goods &amp; Heavy (5)</button>
+            <button class="vtab active" id="flt-passenger" style="padding: 10px 20px;">Passenger Vehicles &amp; Acting Drivers (6)</button>
+            <button class="vtab" id="flt-nonpassenger" style="padding: 10px 20px;">Non-Passenger: Goods &amp; Heavy (5)</button>
           </div>
         </div>
 
         <div class="fleet-grid" id="grid-passenger">
           <div class="tilt-card reveal">
-            <div class="v-icon">🛺</div>
+            <div class="v-icon">
+              <svg width="34" height="24" viewBox="0 0 48 32" fill="none"><path d="M8 22V12C8 8.5 11 6 15 6H29C33.5 6 37 9 38.5 14L41 18V22H8Z" fill="#f59e0b" fill-opacity="0.22" stroke="#fbbf24" stroke-width="2.4" stroke-linejoin="round"/><path d="M13 6H27V14H13V6Z" fill="#0f172a" stroke="#fbbf24" stroke-width="1.6"/><path d="M29 7L35.5 14H29V7Z" fill="#38bdf8" fill-opacity="0.4" stroke="#fbbf24" stroke-width="1.6"/><circle cx="15" cy="24" r="3.5" fill="#0f172a" stroke="#f8fafc" stroke-width="2"/><circle cx="35" cy="24" r="3.5" fill="#0f172a" stroke="#f8fafc" stroke-width="2"/></svg>
+            </div>
             <span class="mode-tag">PASSENGER • 3 SEATER</span>
             <h3>Auto Rickshaw</h3>
             <p>Fast local town pickups for hospitals, markets, schools, and bus stands.</p>
@@ -854,7 +856,9 @@
           </div>
 
           <div class="tilt-card reveal">
-            <div class="v-icon">🚗</div>
+            <div class="v-icon">
+              <svg width="34" height="24" viewBox="0 0 48 32" fill="none"><path d="M7 22V15L13 9H30L37 15L41 16.5V22H7Z" fill="#fbbf24" fill-opacity="0.2" stroke="#fbbf24" stroke-width="2.2" stroke-linejoin="round"/><path d="M14.5 11H28.5L33 15H11.5L14.5 11Z" fill="#38bdf8" fill-opacity="0.3" stroke="#fbbf24" stroke-width="1.4"/><circle cx="14" cy="24" r="3.5" fill="#0f172a" stroke="#f8fafc" stroke-width="2"/><circle cx="34" cy="24" r="3.5" fill="#0f172a" stroke="#f8fafc" stroke-width="2"/></svg>
+            </div>
             <span class="mode-tag">PASSENGER • 4 SEATER</span>
             <h3>Mini / Hatchback</h3>
             <p>Budget AC hatchbacks (Alto, Swift, Indica) for quick city &amp; town trips.</p>
@@ -862,7 +866,9 @@
           </div>
 
           <div class="tilt-card reveal">
-            <div class="v-icon">🚘</div>
+            <div class="v-icon">
+              <svg width="34" height="24" viewBox="0 0 48 32" fill="none"><path d="M4 22V16L9 15L14 9H30L36 15L43 16.5V22H4Z" fill="#fbbf24" fill-opacity="0.18" stroke="#fbbf24" stroke-width="2.2" stroke-linejoin="round"/><path d="M15.5 11H29L33 15H12.5L15.5 11Z" fill="#38bdf8" fill-opacity="0.35" stroke="#fbbf24" stroke-width="1.4"/><circle cx="13" cy="24" r="3.5" fill="#0f172a" stroke="#f8fafc" stroke-width="2"/><circle cx="35" cy="24" r="3.5" fill="#0f172a" stroke="#f8fafc" stroke-width="2"/></svg>
+            </div>
             <span class="mode-tag">PASSENGER • 4 SEATER AC</span>
             <h3>Sedan AC</h3>
             <p>Comfortable sedans with boot space (Dzire, Etios) for station &amp; airport drops.</p>
@@ -870,7 +876,9 @@
           </div>
 
           <div class="tilt-card reveal">
-            <div class="v-icon">🚙</div>
+            <div class="v-icon">
+              <svg width="34" height="24" viewBox="0 0 48 32" fill="none"><path d="M5 22V14L9 8H33L38 14L43 16V22H5Z" fill="#38bdf8" fill-opacity="0.2" stroke="#38bdf8" stroke-width="2.2" stroke-linejoin="round"/><path d="M11 10H19V14H9L11 10ZM21 10H31L34 14H21V10Z" fill="#0f172a" stroke="#38bdf8" stroke-width="1.4"/><circle cx="13" cy="24" r="3.8" fill="#0f172a" stroke="#f8fafc" stroke-width="2"/><circle cx="35" cy="24" r="3.8" fill="#0f172a" stroke="#f8fafc" stroke-width="2"/></svg>
+            </div>
             <span class="mode-tag">PASSENGER • 6-7 SEATER AC</span>
             <h3>SUV / MUV</h3>
             <p>Spacious family &amp; outstation SUVs (Innova, Ertiga, Bolero) with extra luggage room.</p>
@@ -878,17 +886,31 @@
           </div>
 
           <div class="tilt-card reveal">
-            <div class="v-icon">🚐</div>
+            <div class="v-icon">
+              <svg width="34" height="24" viewBox="0 0 48 32" fill="none"><path d="M5 22V9C5 7.5 6.5 6 8 6H35L42 13V22H5Z" fill="#a78bfa" fill-opacity="0.2" stroke="#c4b5fd" stroke-width="2.2" stroke-linejoin="round"/><rect x="9" y="9" width="7" height="5" rx="1" fill="#0f172a" stroke="#c4b5fd" stroke-width="1.4"/><rect x="19" y="9" width="7" height="5" rx="1" fill="#0f172a" stroke="#c4b5fd" stroke-width="1.4"/><path d="M29 9H34L38.5 14H29V9Z" fill="#38bdf8" fill-opacity="0.35" stroke="#c4b5fd" stroke-width="1.4"/><circle cx="13" cy="24" r="3.6" fill="#0f172a" stroke="#f8fafc" stroke-width="2"/><circle cx="35" cy="24" r="3.6" fill="#0f172a" stroke="#f8fafc" stroke-width="2"/></svg>
+            </div>
             <span class="mode-tag">PASSENGER • 12-17 SEATER</span>
             <h3>Van / Tempo Traveller</h3>
             <p>Group travel, temple tours, and wedding trips with advance pre-booking.</p>
             <div class="rate-line">From ₹500 • ₹26 / km</div>
           </div>
+
+          <div class="tilt-card reveal">
+            <div class="v-icon">
+              <svg width="30" height="30" viewBox="0 0 36 36" fill="none"><circle cx="18" cy="18" r="13" stroke="#38bdf8" stroke-width="2.4" fill="#38bdf8" fill-opacity="0.12"/><circle cx="18" cy="18" r="3.2" fill="#f59e0b"/><path d="M6 16H15M21 16H30M18 21V30" stroke="#38bdf8" stroke-width="2.4" stroke-linecap="round"/></svg>
+            </div>
+            <span class="mode-tag">YOUR OWN CAR • VERIFIED DRIVER</span>
+            <h3>Acting Driver</h3>
+            <p>Hire a verified, experienced driver for your own car — hourly city errands or outstation trips.</p>
+            <div class="rate-line">₹100 mob. • ₹150 / hr</div>
+          </div>
         </div>
 
         <div class="fleet-grid" id="grid-nonpassenger" style="display: none;">
           <div class="tilt-card reveal in">
-            <div class="v-icon">📦</div>
+            <div class="v-icon">
+              <svg width="34" height="24" viewBox="0 0 48 32" fill="none"><rect x="5" y="11" width="21" height="11" rx="1.5" fill="#38bdf8" fill-opacity="0.2" stroke="#38bdf8" stroke-width="2"/><path d="M5 15H26" stroke="#38bdf8" stroke-width="1.5"/><path d="M26 22V8H35L41 15V22H26Z" fill="#f59e0b" fill-opacity="0.24" stroke="#fbbf24" stroke-width="2" stroke-linejoin="round"/><circle cx="13" cy="24" r="3.4" fill="#0f172a" stroke="#f8fafc" stroke-width="2"/><circle cx="36" cy="24" r="3.4" fill="#0f172a" stroke="#f8fafc" stroke-width="2"/></svg>
+            </div>
             <span class="mode-tag">NON-PASSENGER • UP TO 500 KG</span>
             <h3>Load Auto (Ape)</h3>
             <p>Local shop goods, groceries, appliances, and quick small-load shifting.</p>
@@ -896,7 +918,9 @@
           </div>
 
           <div class="tilt-card reveal in">
-            <div class="v-icon">🚚</div>
+            <div class="v-icon">
+              <svg width="34" height="24" viewBox="0 0 48 32" fill="none"><rect x="4" y="13" width="24" height="9" rx="1" fill="#10b981" fill-opacity="0.2" stroke="#34d399" stroke-width="2"/><path d="M28 22V9H37L43 15V22H28Z" fill="#10b981" fill-opacity="0.28" stroke="#34d399" stroke-width="2" stroke-linejoin="round"/><circle cx="13" cy="24" r="3.6" fill="#0f172a" stroke="#f8fafc" stroke-width="2"/><circle cx="36" cy="24" r="3.6" fill="#0f172a" stroke="#f8fafc" stroke-width="2"/></svg>
+            </div>
             <span class="mode-tag">NON-PASSENGER • 1 - 1.5 TON</span>
             <h3>Mini Tempo / Pickup</h3>
             <p>Tata Ace, Ashok Leyland Dost &amp; Pickup for furniture and building materials.</p>
@@ -904,7 +928,9 @@
           </div>
 
           <div class="tilt-card reveal in">
-            <div class="v-icon">🚛</div>
+            <div class="v-icon">
+              <svg width="34" height="24" viewBox="0 0 48 32" fill="none"><rect x="3" y="6" width="27" height="16" rx="2" fill="#38bdf8" fill-opacity="0.2" stroke="#38bdf8" stroke-width="2.2"/><path d="M30 22V11H38L44 16V22H30Z" fill="#f59e0b" fill-opacity="0.25" stroke="#fbbf24" stroke-width="2" stroke-linejoin="round"/><circle cx="11" cy="24" r="3.8" fill="#0f172a" stroke="#f8fafc" stroke-width="2"/><circle cx="21" cy="24" r="3.8" fill="#0f172a" stroke="#f8fafc" stroke-width="2"/><circle cx="37" cy="24" r="3.8" fill="#0f172a" stroke="#f8fafc" stroke-width="2"/></svg>
+            </div>
             <span class="mode-tag">NON-PASSENGER • 3 - 10 TON</span>
             <h3>Lorry / Mini Truck</h3>
             <p>407, Eicher &amp; Tipper lorries for bulk construction loads &amp; inter-town freight.</p>
@@ -912,7 +938,9 @@
           </div>
 
           <div class="tilt-card reveal in">
-            <div class="v-icon">🚜</div>
+            <div class="v-icon">
+              <svg width="34" height="24" viewBox="0 0 48 32" fill="none"><path d="M12 19V9H24V14H36L39 19H12Z" fill="#10b981" fill-opacity="0.22" stroke="#34d399" stroke-width="2.2" stroke-linejoin="round"/><path d="M31 14V8" stroke="#94a3b8" stroke-width="2.4" stroke-linecap="round"/><circle cx="14" cy="21" r="6.2" fill="#0f172a" stroke="#f8fafc" stroke-width="2.2"/><circle cx="14" cy="21" r="2" fill="#34d399"/><circle cx="35" cy="23.5" r="3.5" fill="#0f172a" stroke="#f8fafc" stroke-width="2"/></svg>
+            </div>
             <span class="mode-tag">NON-PASSENGER • HOURLY SITE</span>
             <h3>Tractor / Tipper</h3>
             <p>Farm ploughing, trailer shifting, and sand/gravel hauling with hourly billing.</p>
@@ -920,7 +948,9 @@
           </div>
 
           <div class="tilt-card reveal in">
-            <div class="v-icon">🏗️</div>
+            <div class="v-icon">
+              <svg width="34" height="24" viewBox="0 0 48 32" fill="none"><path d="M15 21V11H27V21H15Z" fill="#f59e0b" fill-opacity="0.3" stroke="#fbbf24" stroke-width="2.2"/><rect x="18" y="13" width="6" height="4" fill="#0f172a" stroke="#fbbf24" stroke-width="1.2"/><path d="M27 16L36 16L41 21H36" stroke="#fbbf24" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/><path d="M39 17L44 22H38" fill="#f59e0b" stroke="#fbbf24" stroke-width="1.8" stroke-linejoin="round"/><path d="M15 17L9 9L4 15L7 19" stroke="#fbbf24" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/><circle cx="18" cy="23.5" r="3.8" fill="#0f172a" stroke="#f8fafc" stroke-width="2"/><circle cx="29" cy="24" r="3.2" fill="#0f172a" stroke="#f8fafc" stroke-width="2"/></svg>
+            </div>
             <span class="mode-tag">NON-PASSENGER • HOURLY SITE</span>
             <h3>JCB / Backhoe Loader</h3>
             <p>Excavation, trenching &amp; site clearing with live start/pause/resume timer.</p>
@@ -941,10 +971,10 @@
             dispatch from scheduled pre-bookings so both run effortlessly.
           </p>
           <ul class="check-list">
-            <li>Live driver GPS tracking right on the map</li>
-            <li>4-digit Start-Ride OTP ensures you only get billed when work/ride starts</li>
-            <li>Interactive map pin picker for exact hospital gates &amp; farmland sites</li>
-            <li>1–5 star driver ratings &amp; complete ride history receipts</li>
+            <li>Hire verified <strong>Acting Drivers</strong> on demand for your own car (hourly or outstation)</li>
+            <li>Dedicated <strong>Pre-Booking</strong> flow with 5-hour Admin-first priority &amp; 30-min reminders</li>
+            <li>Live driver GPS tracking + optional <strong>Tap-on-Map</strong> pin picker for exact gates &amp; sites</li>
+            <li>4-digit Start-Ride OTP verification, 1–5 star ratings &amp; complete ride history</li>
           </ul>
         </div>
 
@@ -1161,12 +1191,12 @@
 
       // 3. Interactive Fare Estimator (Passenger + Non-Passenger)
       const PRICING = {
-        auto:     { label: 'Trip Distance', unit: 'km', min: 1, max: 30, def: 6, calc: (v) => 40 + v * 14, desc: 'Passenger • Base ₹40 + ₹14/km' },
-        sedan:    { label: 'Trip Distance', unit: 'km', min: 2, max: 60, def: 10, calc: (v) => 90 + v * 19, desc: 'Passenger • Sedan AC Base ₹90 + ₹19/km' },
-        suv:      { label: 'Trip Distance', unit: 'km', min: 2, max: 100, def: 15, calc: (v) => 130 + v * 24, desc: 'Passenger • SUV 7-Seater Base ₹130 + ₹24/km' },
-        loadauto: { label: 'Load Distance', unit: 'km', min: 1, max: 30, def: 5, calc: (v) => 120 + v * 20, desc: 'Non-Passenger • Load Auto Base ₹120 + ₹20/km' },
-        tempo:    { label: 'Load Distance', unit: 'km', min: 2, max: 80, def: 12, calc: (v) => 250 + v * 28, desc: 'Non-Passenger • Mini Tempo Base ₹250 + ₹28/km' },
-        jcb:      { label: 'Site Work Duration', unit: 'hrs', min: 1, max: 12, def: 3, calc: (v) => 300 + v * 1100, desc: 'Non-Passenger • ₹300 mob. + ₹1,100/hr' },
+        auto:   { label: 'Trip Distance', unit: 'km', min: 1, max: 30, def: 6, calc: (v) => 40 + v * 14, desc: 'Passenger • Auto Base ₹40 + ₹14/km' },
+        sedan:  { label: 'Trip Distance', unit: 'km', min: 2, max: 60, def: 10, calc: (v) => 90 + v * 19, desc: 'Passenger • Sedan AC Base ₹90 + ₹19/km' },
+        suv:    { label: 'Trip Distance', unit: 'km', min: 2, max: 100, def: 15, calc: (v) => 130 + v * 24, desc: 'Passenger • SUV 7-Seater Base ₹130 + ₹24/km' },
+        tempo:  { label: 'Load Distance', unit: 'km', min: 2, max: 80, def: 12, calc: (v) => 250 + v * 28, desc: 'Non-Passenger • Mini Tempo Base ₹250 + ₹28/km' },
+        jcb:    { label: 'Site Work Duration', unit: 'hrs', min: 1, max: 12, def: 3, calc: (v) => 300 + v * 1100, desc: 'Non-Passenger • JCB ₹300 mob. + ₹1,100/hr' },
+        acting: { label: 'Driver Duration', unit: 'hrs', min: 2, max: 16, def: 4, calc: (v) => 100 + v * 150, desc: 'Acting Driver (Your Car) • ₹100 mob. + ₹150/hr' },
       };
 
       // Fleet Group Switcher (Passenger vs Non-Passenger)
