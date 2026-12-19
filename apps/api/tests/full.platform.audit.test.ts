@@ -1,5 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 
 const WEB_URL = process.env.TEST_WEB_URL || 'https://bookawheel.com';
 const API_URL = process.env.TEST_API_URL || 'https://api.bookawheel.com';
@@ -549,5 +551,40 @@ describe('8. Admin Driver View/Edit RBAC, Presigned S3 & Post-Ride Rating Securi
       body: JSON.stringify({ score: 0 }),
     });
     assert.equal(zeroScore.status, 400);
+  });
+});
+
+describe('9. CloudFront CDN, Custom Domain SSL, Private S3 OAC & Deploy Invalidation', () => {
+  it('serves https://www.bookawheel.com and /admin/ via CloudFront with HSTS + nosniff and blocks direct S3 access (403)', async () => {
+    for (const route of ['/', '/services/auto-rickshaw-booking/', '/admin/']) {
+      const res = await fetch(`https://www.bookawheel.com${route}`);
+      assert.equal(res.status, 200, `Expected 200 on www.bookawheel.com${route}`);
+      const xCache = (res.headers.get('x-cache') || '').toLowerCase();
+      assert.ok(xCache.includes('cloudfront'), `Expected CloudFront x-cache header on ${route}, got "${xCache}"`);
+      assert.ok(res.headers.get('strict-transport-security'), `Missing HSTS on www.bookawheel.com${route}`);
+      assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
+    }
+
+    const directS3 = await fetch(
+      'https://bookawheel-web-038740786516.s3.ap-southeast-2.amazonaws.com/index.html'
+    );
+    assert.equal(directS3.status, 403, 'Private web S3 bucket must deny direct unauthenticated access');
+  });
+
+  it('includes automatic CloudFront invalidation (E1FZU13FYZ65S9) in CI workflow and local deploy script with no hardcoded secrets', () => {
+    const repoRoot = path.resolve(__dirname, '..', '..', '..');
+    const wfPath = path.join(repoRoot, '.github', 'workflows', 'deploy-web-cloudfront.yml');
+    const psPath = path.join(repoRoot, 'scripts', 'deploy-web-cloudfront.ps1');
+
+    const wf = fs.readFileSync(wfPath, 'utf-8');
+    const ps = fs.readFileSync(psPath, 'utf-8');
+
+    assert.ok(wf.includes('E1FZU13FYZ65S9'), 'CI workflow must target CloudFront E1FZU13FYZ65S9');
+    assert.ok(wf.includes('cloudfront create-invalidation'), 'CI workflow must run CloudFront invalidation');
+    assert.ok(!/AKIA[0-9A-Z]{16}/.test(wf), 'CI workflow must never contain hardcoded AWS keys');
+
+    assert.ok(ps.includes('E1FZU13FYZ65S9'), 'Local deploy script must target CloudFront E1FZU13FYZ65S9');
+    assert.ok(ps.includes('cloudfront create-invalidation'), 'Local deploy script must run CloudFront invalidation');
+    assert.ok(!/AKIA[0-9A-Z]{16}/.test(ps), 'Local deploy script must never contain hardcoded AWS keys');
   });
 });

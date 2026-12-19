@@ -1,0 +1,85 @@
+name: Deploy Website & Admin Panel to S3 + CloudFront
+
+on:
+  push:
+    branches: ["main"]
+    paths:
+      - "apps/web/**"
+      - "apps/admin-web/**"
+      - ".github/workflows/deploy-web-cloudfront.yml"
+  workflow_dispatch:
+
+permissions:
+  id-token: write
+  contents: read
+
+concurrency:
+  group: "deploy-web-cloudfront"
+  cancel-in-progress: true
+
+env:
+  AWS_REGION: ap-southeast-2
+  S3_WEB_BUCKET: bookawheel-web-038740786516
+  CLOUDFRONT_DISTRIBUTION_ID: E1FZU13FYZ65S9
+  VITE_API_URL: https://api.bookawheel.com
+
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Build Next.js Website (apps/web)
+        working-directory: apps/web
+        run: |
+          npm ci
+          npm run build
+
+      - name: Build Admin Panel (apps/admin-web)
+        run: |
+          npm ci
+          npm run build --workspace=@bookawheel/shared
+          cd apps/admin-web
+          npx vite build --base=/admin/
+
+      - name: Configure AWS Credentials (OIDC preferred, or access keys)
+        id: aws-creds
+        if: ${{ secrets.AWS_ROLE_TO_ASSUME != '' || (secrets.AWS_ACCESS_KEY_ID != '' && secrets.AWS_SECRET_ACCESS_KEY != '') }}
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-region: ${{ env.AWS_REGION }}
+          role-to-assume: ${{ secrets.AWS_ROLE_TO_ASSUME }}
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+
+      - name: Sync Website & Admin Panel to Private S3 Bucket
+        if: ${{ steps.aws-creds.outcome == 'success' }}
+        run: |
+          aws s3 sync apps/web/out s3://${{ env.S3_WEB_BUCKET }}/ \
+            --delete \
+            --exclude "admin/*" \
+            --region ${{ env.AWS_REGION }}
+
+          aws s3 sync apps/admin-web/dist s3://${{ env.S3_WEB_BUCKET }}/admin/ \
+            --delete \
+            --region ${{ env.AWS_REGION }}
+
+      - name: Invalidate CloudFront Cache Automatically
+        if: ${{ steps.aws-creds.outcome == 'success' }}
+        run: |
+          aws cloudfront create-invalidation \
+            --distribution-id ${{ env.CLOUDFRONT_DISTRIBUTION_ID }} \
+            --paths "/*"
+
+      - name: Notice if AWS CI Secrets Are Not Yet Configured
+        if: ${{ steps.aws-creds.outcome == 'skipped' }}
+        run: |
+          echo "Website & Admin builds passed! To enable automatic S3 + CloudFront deploy from GitHub Actions, add AWS_ROLE_TO_ASSUME (or AWS_ACCESS_KEY_ID + AWS_SECRET_ACCESS_KEY) in GitHub Repo Settings -> Secrets."
+          echo "For instant local deploy with CloudFront invalidation, run: npm run deploy:web"
