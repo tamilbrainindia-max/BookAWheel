@@ -1,9 +1,7 @@
 name: Tests
 
-# Runs on every push to main and every pull request. Release to Production reuses it.
+# Runs on every pull request. Pushes to main are tested by Release to Production, which reuses this.
 on:
-  push:
-    branches: ["main"]
   pull_request:
   workflow_call:
 

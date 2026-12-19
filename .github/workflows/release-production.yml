@@ -1,8 +1,10 @@
 name: Release to Production
 
-# Run this by hand (Actions -> Release to Production -> Run workflow) when main is ready to go live.
+# Runs on every push to main, or by hand (Actions -> Release to Production -> Run workflow).
 # It tests main and, only if everything passes, moves the `production` branch that the server deploys.
 on:
+  push:
+    branches: ["main"]
   workflow_dispatch:
 
 permissions:

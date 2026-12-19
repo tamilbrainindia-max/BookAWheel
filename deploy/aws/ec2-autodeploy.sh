@@ -3,8 +3,8 @@ set -euo pipefail
 
 # BookAWheel EC2 Auto-Deploy Script (runs every 60s via systemd timer)
 #
-# Deploys the `production` branch, which only moves when you run the "Release to Production"
-# workflow on GitHub and its tests pass. Pushing to main does not deploy anything.
+# Deploys the `production` branch. Every push to main starts the "Release to Production" workflow
+# on GitHub, which moves that branch only if all tests pass.
 #
 # Order: build everything -> migrate database -> restart API -> health check -> update admin panel.
 #   - A failed build or migration leaves the running API and admin panel untouched.
