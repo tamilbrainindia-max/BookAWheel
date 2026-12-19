@@ -2,8 +2,12 @@ import { FormEvent, useEffect, useRef, useState } from 'react';
 import { io, Socket } from 'socket.io-client';
 import { Calendar, Clock, KeyRound, Map, MapPin, Navigation, Star } from 'lucide-react';
 import { SOCKET_URL } from '../lib/api';
+import { DEFAULT_CENTER } from '../lib/geo';
 import { CustomerMapPicker } from './CustomerMapPicker';
 import { VehicleIcon } from './VehicleIcon';
+
+const PICKUP_NEEDED_MESSAGE =
+  'We could not get your location. Allow location access, or open the map and tap your pickup point.';
 
 async function customerFetch<T>(
   path: string,
@@ -37,7 +41,9 @@ export function CustomerWebApp({ onBackToAdmin }: { onBackToAdmin: () => void })
   const [vehicleGroup, setVehicleGroup] = useState<'PASSENGER' | 'NON_PASSENGER'>('PASSENGER');
   const [selectedCat, setSelectedCat] = useState<any>(null);
   const [pickupAddress, setPickupAddress] = useState('My Current Location');
-  const [pickupCoords, setPickupCoords] = useState({ lat: 13.0827, lng: 80.2707 });
+  const [pickupCoords, setPickupCoords] = useState(DEFAULT_CENTER);
+  // Until GPS or a map pin sets it, the pickup is only a map centre and must not be booked
+  const hasPickup = pickupCoords !== DEFAULT_CENTER;
   const [dropAddress, setDropAddress] = useState('');
   const [dropCoords, setDropCoords] = useState<{ lat: number; lng: number } | null>(null);
   const [dropSuggestions, setDropSuggestions] = useState<
@@ -115,7 +121,7 @@ export function CustomerWebApp({ onBackToAdmin }: { onBackToAdmin: () => void })
             // Keep Live GPS label if reverse geocode fails
           }
         },
-        () => null,
+        () => setPickupAddress('Choose your pickup on the map'),
         { enableHighAccuracy: true, timeout: 8000 }
       );
     }
@@ -223,6 +229,10 @@ export function CustomerWebApp({ onBackToAdmin }: { onBackToAdmin: () => void })
   async function checkEstimate() {
     if (!selectedCat || !token) return;
     setErr('');
+    if (!hasPickup) {
+      setErr(PICKUP_NEEDED_MESSAGE);
+      return;
+    }
     try {
       const isHourly = selectedCat.bookingMode === 'HOURLY_SITE';
       let resolvedDrop: { lat: number; lng: number } | null = null;
@@ -251,6 +261,10 @@ export function CustomerWebApp({ onBackToAdmin }: { onBackToAdmin: () => void })
     if (!selectedCat || !token) return;
     setErr('');
     setMsg('');
+    if (!hasPickup) {
+      setErr(PICKUP_NEEDED_MESSAGE);
+      return;
+    }
     try {
       const isHourly = selectedCat.bookingMode === 'HOURLY_SITE';
       let resolvedDrop: { lat: number; lng: number } | null = null;

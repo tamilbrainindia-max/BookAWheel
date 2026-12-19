@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { SOCKET_EVENTS } from '@bookawheel/shared';
 import { pool, withTransaction } from '../config/db';
 import { authenticate, requireRole } from '../middleware/auth';
+import { latSchema, lngSchema, requireUuidParam } from '../middleware/validate';
 import { getRouteMetrics } from '../services/routing.service';
 import {
   calculateEstimatedFare,
@@ -16,6 +17,12 @@ import { sendPushNotification, sendPushToUser } from '../services/push.service';
 import { getIO } from '../sockets';
 
 const router = Router();
+router.param('id', requireUuidParam);
+
+const MIN_PREBOOK_MINUTES = 10;
+const MAX_PREBOOK_DAYS = 90;
+const MAX_ACTIVE_RIDES = 3;
+const MAX_OPEN_PREBOOKINGS = 10;
 
 export function formatBookingRow(row: Record<string, any>, includeOtp: boolean) {
   return {
@@ -98,11 +105,11 @@ function stripUnassignedCustomerPii(booking: ReturnType<typeof formatBookingRow>
 
 const createBookingSchema = z.object({
   categoryId: z.string().uuid(),
-  pickupLat: z.number(),
-  pickupLng: z.number(),
+  pickupLat: latSchema,
+  pickupLng: lngSchema,
   pickupAddress: z.string().min(2),
-  dropLat: z.number().optional(),
-  dropLng: z.number().optional(),
+  dropLat: latSchema.optional(),
+  dropLng: lngSchema.optional(),
   dropAddress: z.string().optional(),
   estimatedHours: z.number().min(1).max(24).optional(),
   workNotes: z.string().max(500).optional(),
@@ -156,8 +163,16 @@ router.post('/', authenticate, requireRole('CUSTOMER'), async (req, res, next) =
         return;
       }
       scheduledAtDate = new Date(body.scheduledAt);
-      if (Number.isNaN(scheduledAtDate.getTime()) || scheduledAtDate.getTime() < Date.now() + 10 * 60 * 1000) {
-        res.status(400).json({ error: 'Pre-booking time must be at least 15 minutes in the future' });
+      if (Number.isNaN(scheduledAtDate.getTime()) || scheduledAtDate.getTime() < Date.now() + MIN_PREBOOK_MINUTES * 60 * 1000) {
+        res
+          .status(400)
+          .json({ error: `Pre-booking time must be at least ${MIN_PREBOOK_MINUTES} minutes in the future` });
+        return;
+      }
+      if (scheduledAtDate.getTime() > Date.now() + MAX_PREBOOK_DAYS * 24 * 60 * 60 * 1000) {
+        res
+          .status(400)
+          .json({ error: `Pre-bookings can be made up to ${MAX_PREBOOK_DAYS} days ahead` });
         return;
       }
     }
@@ -166,43 +181,65 @@ router.post('/', authenticate, requireRole('CUSTOMER'), async (req, res, next) =
     const startOtp = String(crypto.randomInt(1000, 9999));
     const initialStatus = body.isScheduled ? 'SCHEDULED' : 'SEARCHING';
 
-    const inserted = await pool.query(
-      `INSERT INTO bookings (
-        customer_id, category_id, booking_mode, status,
-        is_scheduled, scheduled_at,
-        pickup_location, pickup_address,
-        drop_location, drop_address,
-        estimated_hours, work_notes, start_otp,
-        estimated_fare, distance_km, payment_method, fare_multiplier
-      ) VALUES (
-        $1, $2, $3, $4,
-        $5, $6,
-        ST_SetSRID(ST_MakePoint($7, $8), 4326)::geography, $9,
-        CASE WHEN $10::double precision IS NOT NULL THEN ST_SetSRID(ST_MakePoint($11, $10), 4326)::geography ELSE NULL END,
-        $12, $13, $14, $15, $16, $17, $18, $19
-      ) RETURNING id`,
-      [
-        req.user!.userId,
-        cat.id,
-        cat.booking_mode,
-        initialStatus,
-        body.isScheduled,
-        scheduledAtDate,
-        body.pickupLng,
-        body.pickupLat,
-        body.pickupAddress,
-        body.dropLat ?? null,
-        body.dropLng ?? null,
-        body.dropAddress ?? null,
-        body.estimatedHours ?? null,
-        body.workNotes ?? null,
-        startOtp,
-        fare.totalFare,
-        distanceKm,
-        body.paymentMethod,
-        fareMultiplier,
-      ]
-    );
+    const customerId = req.user!.userId;
+    const inserted = await withTransaction(async (client) => {
+      // Locking the customer's row makes parallel requests queue up, so they cannot all pass the limit check
+      await client.query(`SELECT id FROM users WHERE id = $1 FOR NO KEY UPDATE`, [customerId]);
+      const openRes = await client.query(
+        `SELECT COUNT(*) FILTER (WHERE NOT is_scheduled)::int AS rides,
+                COUNT(*) FILTER (WHERE is_scheduled)::int AS prebookings
+         FROM bookings
+         WHERE customer_id = $1
+           AND status IN ('SCHEDULED', 'SEARCHING', 'DRIVER_ASSIGNED', 'DRIVER_ARRIVED', 'IN_PROGRESS', 'PAUSED')`,
+        [customerId]
+      );
+      const open = openRes.rows[0];
+      const limitMessage =
+        !body.isScheduled && open.rides >= MAX_ACTIVE_RIDES
+          ? `You already have ${open.rides} active bookings. Please finish or cancel one first.`
+          : body.isScheduled && open.prebookings >= MAX_OPEN_PREBOOKINGS
+            ? `You already have ${open.prebookings} upcoming pre-bookings. Please cancel one first.`
+            : null;
+      if (limitMessage) throw Object.assign(new Error(limitMessage), { status: 409 });
+
+      return client.query(
+        `INSERT INTO bookings (
+          customer_id, category_id, booking_mode, status,
+          is_scheduled, scheduled_at,
+          pickup_location, pickup_address,
+          drop_location, drop_address,
+          estimated_hours, work_notes, start_otp,
+          estimated_fare, distance_km, payment_method, fare_multiplier
+        ) VALUES (
+          $1, $2, $3, $4,
+          $5, $6,
+          ST_SetSRID(ST_MakePoint($7, $8), 4326)::geography, $9,
+          CASE WHEN $10::double precision IS NOT NULL THEN ST_SetSRID(ST_MakePoint($11, $10), 4326)::geography ELSE NULL END,
+          $12, $13, $14, $15, $16, $17, $18, $19
+        ) RETURNING id`,
+        [
+          customerId,
+          cat.id,
+          cat.booking_mode,
+          initialStatus,
+          body.isScheduled,
+          scheduledAtDate,
+          body.pickupLng,
+          body.pickupLat,
+          body.pickupAddress,
+          body.dropLat ?? null,
+          body.dropLng ?? null,
+          body.dropAddress ?? null,
+          body.estimatedHours ?? null,
+          body.workNotes ?? null,
+          startOtp,
+          fare.totalFare,
+          distanceKm,
+          body.paymentMethod,
+          fareMultiplier,
+        ]
+      );
+    });
 
     const bookingRow = await getBookingById(inserted.rows[0].id);
     const customerBooking = formatBookingRow(bookingRow, true);
@@ -999,18 +1036,19 @@ router.post('/:id/rate', authenticate, requireRole('CUSTOMER'), async (req, res,
         throw err;
       }
 
-      const existing = await client.query(`SELECT id FROM ratings WHERE booking_id = $1`, [bookingId]);
-      if (existing.rows.length > 0) {
+      // ON CONFLICT makes a double-tap a clean "already rated" instead of a database error
+      const insertedRating = await client.query(
+        `INSERT INTO ratings (booking_id, customer_id, driver_id, score, comment)
+         VALUES ($1, $2, $3, $4, $5)
+         ON CONFLICT (booking_id) DO NOTHING
+         RETURNING id`,
+        [bookingId, customerId, b.driver_id, body.score, body.comment?.trim() || null]
+      );
+      if (insertedRating.rows.length === 0) {
         const err = new Error('This booking has already been rated') as Error & { status?: number };
         err.status = 409;
         throw err;
       }
-
-      await client.query(
-        `INSERT INTO ratings (booking_id, customer_id, driver_id, score, comment)
-         VALUES ($1, $2, $3, $4, $5)`,
-        [bookingId, customerId, b.driver_id, body.score, body.comment?.trim() || null]
-      );
 
       const avgRes = await client.query(
         `SELECT ROUND(AVG(score)::numeric, 2)::float AS avg_score FROM ratings WHERE driver_id = $1`,

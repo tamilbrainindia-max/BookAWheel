@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { pool } from '../config/db';
+import { latSchema, lngSchema } from '../middleware/validate';
 import { getRouteMetrics } from '../services/routing.service';
 import {
   CAB_TIER_MULTIPLIERS,
@@ -48,10 +49,10 @@ router.get('/', async (req, res, next) => {
 
 const estimateSchema = z.object({
   categoryId: z.string().uuid(),
-  pickupLat: z.number(),
-  pickupLng: z.number(),
-  dropLat: z.number().optional(),
-  dropLng: z.number().optional(),
+  pickupLat: latSchema,
+  pickupLng: lngSchema,
+  dropLat: latSchema.optional(),
+  dropLng: lngSchema.optional(),
   estimatedHours: z.number().min(1).max(24).optional(),
   cabTier: z.enum(['mini', 'sedan', 'suv']).optional(),
 });

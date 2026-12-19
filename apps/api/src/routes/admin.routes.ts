@@ -5,6 +5,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { pool, withTransaction } from '../config/db';
 import { authenticate, isValidIndianPhone, normalizeIndianPhone, requireRole } from '../middleware/auth';
+import { requireUuidParam } from '../middleware/validate';
 import { formatBookingRow, getBookingById } from './bookings.routes';
 import { signKycUrl } from '../services/s3.service';
 import { setDriverOfflineInRedis } from '../services/tracking.service';
@@ -15,6 +16,8 @@ import { getIO } from '../sockets';
 
 const router = Router();
 router.use(authenticate, requireRole('ADMIN'));
+router.param('id', requireUuidParam);
+router.param('driverId', requireUuidParam);
 
 // Dashboard KPIs
 router.get('/stats', async (_req, res, next) => {
@@ -257,19 +260,23 @@ router.post('/drivers/:driverId/activate-subscription', async (req, res, next) =
       .parse(req.body);
 
     const driverId = req.params.driverId;
-    await pool.query(
-      `UPDATE driver_profiles
-       SET billing_model = 'SUBSCRIPTION',
-           subscription_expires_at = GREATEST(COALESCE(subscription_expires_at, NOW()), NOW()) + ($2 || ' days')::interval,
-           updated_at = NOW()
-       WHERE user_id = $1`,
-      [driverId, String(body.days)]
-    );
-    await pool.query(
-      `INSERT INTO transactions (user_id, type, amount, note)
-       VALUES ($1, 'SUBSCRIPTION_FEE', $2, $3)`,
-      [driverId, body.amount, `${body.days}-day pass (${body.paymentRef})`]
-    );
+    // Pass and payment record are saved together or not at all
+    await withTransaction(async (client) => {
+      const upd = await client.query(
+        `UPDATE driver_profiles
+         SET billing_model = 'SUBSCRIPTION',
+             subscription_expires_at = GREATEST(COALESCE(subscription_expires_at, NOW()), NOW()) + ($2 || ' days')::interval,
+             updated_at = NOW()
+         WHERE user_id = $1`,
+        [driverId, String(body.days)]
+      );
+      if (!upd.rowCount) throw Object.assign(new Error('Driver not found'), { status: 404 });
+      await client.query(
+        `INSERT INTO transactions (user_id, type, amount, note)
+         VALUES ($1, 'SUBSCRIPTION_FEE', $2, $3)`,
+        [driverId, body.amount, `${body.days}-day pass (${body.paymentRef})`]
+      );
+    });
 
     res.json({ ok: true, daysAdded: body.days });
   } catch (err) {

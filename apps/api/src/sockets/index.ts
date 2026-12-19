@@ -5,6 +5,7 @@ import { env } from '../config/env';
 import { verifyToken, AuthPayload } from '../middleware/auth';
 import {
   checkDriverOnlineEligibility,
+  isValidCoordinate,
   isDriverAssignedToActiveBooking,
   setDriverOfflineInRedis,
   setDriverOnlineInRedis,
@@ -98,7 +99,8 @@ export function initSockets(httpServer: HttpServer): Server {
         SOCKET_EVENTS.DRIVER_GO_ONLINE,
         async (data: { categoryId: string; lat: number; lng: number }) => {
           try {
-            const elig = await checkDriverOnlineEligibility(user.userId, data?.categoryId);
+            if (!isValidCoordinate(data?.lat, data?.lng)) return;
+            const elig = await checkDriverOnlineEligibility(user.userId, data.categoryId);
             if (!elig.ok) {
               socket.emit('driver:error', { error: elig.error, status: elig.status });
               return;
@@ -136,6 +138,7 @@ export function initSockets(httpServer: HttpServer): Server {
 
       socket.on(SOCKET_EVENTS.DRIVER_LOCATION_UPDATE, async (data: Omit<DriverLocationPayload, 'driverId'>) => {
         try {
+          if (!isValidCoordinate(data?.lat, data?.lng)) return;
           let verifiedBookingId: string | undefined = undefined;
           if (data.bookingId) {
             const ownsBooking = await isDriverAssignedToActiveBooking(user.userId, data.bookingId);

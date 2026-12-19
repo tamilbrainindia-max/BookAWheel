@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react';
 import L from 'leaflet';
+import { DEFAULT_CENTER } from '../lib/geo';
 
 export interface FleetVehicle {
   driverId: string;
@@ -14,6 +15,14 @@ export interface FleetVehicle {
   categorySlug?: string;
 }
 
+/** Names and vehicle details are typed by drivers, so they must never be treated as HTML. */
+function escapeHtml(value: unknown): string {
+  return String(value ?? '').replace(
+    /[&<>"']/g,
+    (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!
+  );
+}
+
 interface FleetMapProps {
   fleet: FleetVehicle[];
 }
@@ -22,11 +31,12 @@ export function FleetMap({ fleet }: FleetMapProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<L.Map | null>(null);
   const markersRef = useRef<Map<string, L.CircleMarker>>(new Map());
+  const hasFittedRef = useRef(false);
 
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return;
 
-    const map = L.map(containerRef.current).setView([13.0827, 80.2707], 12);
+    const map = L.map(containerRef.current).setView([DEFAULT_CENTER.lat, DEFAULT_CENTER.lng], 11);
     // 100% Free OpenStreetMap tiles (no API key required)
     L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
       attribution: '&copy; OpenStreetMap contributors',
@@ -37,6 +47,7 @@ export function FleetMap({ fleet }: FleetMapProps) {
     return () => {
       map.remove();
       mapRef.current = null;
+      hasFittedRef.current = false;
       markersRef.current.clear();
     };
   }, []);
@@ -58,9 +69,9 @@ export function FleetMap({ fleet }: FleetMapProps) {
 
       const popupHtml = `
         <div style="color:#0f172a;font-family:sans-serif;min-width:160px">
-          <strong>${v.name}</strong><br/>
-          <span style="font-size:12px">${v.categoryName || 'Vehicle'} • ${v.regNumber || 'N/A'}</span><br/>
-          <span style="font-size:12px">Phone: ${v.phone}</span><br/>
+          <strong>${escapeHtml(v.name)}</strong><br/>
+          <span style="font-size:12px">${escapeHtml(v.categoryName || 'Vehicle')} • ${escapeHtml(v.regNumber || 'N/A')}</span><br/>
+          <span style="font-size:12px">Phone: ${escapeHtml(v.phone)}</span><br/>
           <span style="font-size:11px;font-weight:600;color:${v.isOnline ? '#059669' : '#64748b'}">
             ${v.isOnline ? '● ONLINE' : '○ OFFLINE'}
           </span>
@@ -91,6 +102,20 @@ export function FleetMap({ fleet }: FleetMapProps) {
       if (!activeIds.has(id)) {
         marker.remove();
         markersRef.current.delete(id);
+      }
+    }
+
+    // Show the fleet once when it first loads; after that the admin's own pan and zoom are left alone
+    if (!hasFittedRef.current) {
+      const located = fleet.filter((v) => typeof v.lat === 'number' && typeof v.lng === 'number');
+      const online = located.filter((v) => v.isOnline);
+      const shown = online.length > 0 ? online : located;
+      if (shown.length > 0) {
+        map.fitBounds(L.latLngBounds(shown.map((v) => [v.lat, v.lng] as [number, number])), {
+          padding: [40, 40],
+          maxZoom: 13,
+        });
+        hasFittedRef.current = true;
       }
     }
   }, [fleet]);

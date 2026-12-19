@@ -82,7 +82,8 @@ app.get('/health', async (_req, res) => {
     const redisStatus = redis.status;
     res.json({ status: 'ok', service: 'bookawheel-api', db: 'connected', redis: redisStatus });
   } catch (err) {
-    res.status(503).json({ status: 'degraded', error: (err as Error).message });
+    console.error('[Health] Database check failed:', err);
+    res.status(503).json({ status: 'degraded', error: 'Database unavailable' });
   }
 });
 
@@ -93,16 +94,27 @@ app.use('/api/v1/drivers', driversRoutes);
 app.use('/api/v1/admin', adminRoutes);
 app.use('/api/v1/maps', mapsRoutes);
 
-app.use((err: Error & { status?: number }, _req: Request, res: Response, _next: NextFunction) => {
+app.use((err: Error & { status?: number; code?: string }, _req: Request, res: Response, _next: NextFunction) => {
   if (err instanceof ZodError) {
     res.status(400).json({ error: 'Validation failed', details: err.flatten().fieldErrors });
     return;
   }
-  const status = err.status || 500;
-  if (status >= 500) {
+  if (err.name === 'MulterError') {
+    const tooLarge = err.code === 'LIMIT_FILE_SIZE';
+    res
+      .status(tooLarge ? 413 : 400)
+      .json({ error: tooLarge ? 'Image is too large. The limit is 5 MB.' : 'Invalid file upload' });
+    return;
+  }
+  if (!err.status || err.status >= 500) {
     console.error('[API Error]', err);
   }
-  res.status(status).json({ error: err.message || 'Internal server error' });
+  // Errors without a status come from the database or a bug, so their text must not reach users
+  if (!err.status) {
+    res.status(500).json({ error: 'Something went wrong. Please try again.' });
+    return;
+  }
+  res.status(err.status).json({ error: err.message || 'Request failed' });
 });
 
 server.listen(env.PORT, () => {

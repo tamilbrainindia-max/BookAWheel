@@ -1,0 +1,65 @@
+name: Tests
+
+# Runs on every push to main and every pull request. Release to Production reuses it.
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgis/postgis:16-3.4
+        env:
+          POSTGRES_USER: ci
+          POSTGRES_DB: ci
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U ci -d ci"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+      redis:
+        image: redis:7-alpine
+        ports: ["6379:6379"]
+    env:
+      NODE_ENV: development
+      PORT: 4500
+      DATABASE_URL: postgresql://ci@127.0.0.1:5432/ci
+      REDIS_URL: redis://127.0.0.1:6379
+      JWT_SECRET: ci-only-not-a-real-secret
+      TEST_API_URL: http://127.0.0.1:4500
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install, typecheck and build
+        run: |
+          npm ci
+          npm run build:shared
+          (cd apps/api && npx tsc --noEmit)
+          (cd apps/admin-web && npx tsc --noEmit -p . && npx vite build --base=/admin/)
+
+      - name: Run tests
+        working-directory: apps/api
+        run: |
+          npm run test:unit
+          npm run migrate
+          npm run seed
+          npx tsx src/index.ts > api.log 2>&1 &
+          for i in $(seq 1 60); do curl -sf "$TEST_API_URL/health" && break; sleep 1; done
+          npx tsx --test --test-concurrency=1 tests/booking.e2e.test.ts tests/hardening.e2e.test.ts tests/validation.e2e.test.ts
+
+      - name: Show API log
+        if: failure()
+        run: tail -50 apps/api/api.log || true

@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { SOCKET_EVENTS } from '@bookawheel/shared';
 import { pool } from '../config/db';
 import { authenticate, requireRole } from '../middleware/auth';
+import { latSchema, lngSchema } from '../middleware/validate';
 import {
   checkDriverOnlineEligibility,
   isDriverAssignedToActiveBooking,
@@ -22,7 +23,7 @@ const upload = multer({
   limits: { fileSize: 5 * 1024 * 1024 },
   fileFilter: (_req, file, cb) => {
     if (ALLOWED_MIMES.has(file.mimetype.toLowerCase())) cb(null, true);
-    else cb(new Error('Only JPEG, PNG, or WebP images are allowed'));
+    else cb(Object.assign(new Error('Only JPEG, PNG, or WebP images are allowed'), { status: 400 }));
   },
 });
 
@@ -207,8 +208,8 @@ router.post('/status', authenticate, requireRole('DRIVER'), async (req, res, nex
       .object({
         isOnline: z.boolean(),
         categoryId: z.string().uuid().optional(),
-        lat: z.number().optional(),
-        lng: z.number().optional(),
+        lat: latSchema.optional(),
+        lng: lngSchema.optional(),
       })
       .parse(req.body);
 
@@ -243,8 +244,8 @@ router.post('/location', authenticate, requireRole('DRIVER'), async (req, res, n
   try {
     const body = z
       .object({
-        lat: z.number(),
-        lng: z.number(),
+        lat: latSchema,
+        lng: lngSchema,
         heading: z.number().default(0),
         speed: z.number().default(0),
         categoryId: z.string().uuid().optional(),
@@ -312,7 +313,9 @@ router.get('/earnings', authenticate, requireRole('DRIVER'), async (req, res, ne
     const todayRes = await pool.query(
       `SELECT COALESCE(SUM(driver_earning), 0)::float AS "todayEarnings", COUNT(*)::int AS "todayTrips"
        FROM bookings
-       WHERE driver_id = $1 AND status IN ('COMPLETED', 'PAID') AND completed_at >= CURRENT_DATE`,
+       WHERE driver_id = $1 AND status IN ('COMPLETED', 'PAID') 
+         -- "Today" starts at midnight in India, whatever timezone the database uses
+         AND completed_at >= date_trunc('day', NOW() AT TIME ZONE 'Asia/Kolkata') AT TIME ZONE 'Asia/Kolkata'`,
       [driverId]
     );
     res.json({

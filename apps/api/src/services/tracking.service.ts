@@ -151,11 +151,43 @@ export async function setDriverOfflineInRedis(driverId: string, categoryId?: str
   await pipeline.exec();
 }
 
-export async function updateDriverLocation(payload: DriverLocationPayload) {
-  const { driverId, categoryId, bookingId, lat, lng, heading, speed } = payload;
+export function isValidCoordinate(lat: unknown, lng: unknown): boolean {
+  return (
+    Number.isFinite(lat) &&
+    Number.isFinite(lng) &&
+    Math.abs(lat as number) <= 90 &&
+    Math.abs(lng as number) <= 180
+  );
+}
 
-  // Basic coordinate sanity check
-  if (lat < -90 || lat > 90 || lng < -180 || lng > 180) return;
+// Phones report -1 or odd values when speed/heading is unknown; keep the position and drop the bad reading
+const MAX_SPEED_MPS = 150;
+
+function cleanSpeed(speed: unknown): number {
+  return Number.isFinite(speed) && (speed as number) >= 0 && (speed as number) <= MAX_SPEED_MPS
+    ? (speed as number)
+    : 0;
+}
+
+function cleanHeading(heading: unknown): number {
+  return Number.isFinite(heading) && (heading as number) >= 0 && (heading as number) <= 360
+    ? (heading as number)
+    : 0;
+}
+
+/** Uses the phone's own time for the point, unless its clock is more than a day out. */
+function cleanRecordedAt(timestamp: unknown): Date {
+  const now = Date.now();
+  const valid = Number.isFinite(timestamp) && Math.abs((timestamp as number) - now) < 24 * 60 * 60 * 1000;
+  return new Date(valid ? (timestamp as number) : now);
+}
+
+export async function updateDriverLocation(payload: DriverLocationPayload) {
+  const { driverId, categoryId, bookingId, lat, lng } = payload;
+  const speed = cleanSpeed(payload.speed);
+  const heading = cleanHeading(payload.heading);
+
+  if (!isValidCoordinate(lat, lng)) return;
 
   if (categoryId) {
     await setDriverOnlineInRedis(driverId, categoryId, lat, lng, heading, speed);
@@ -181,7 +213,7 @@ export async function updateDriverLocation(payload: DriverLocationPayload) {
       lng,
       speed,
       heading,
-      recordedAt: new Date(payload.timestamp || Date.now()),
+      recordedAt: cleanRecordedAt(payload.timestamp),
     });
   }
 }
@@ -294,28 +326,53 @@ export async function findNearbyDrivers(
     .slice(0, MAX_DISPATCH_DRIVERS);
 }
 
-export async function flushTripBreadcrumbs() {
-  if (breadcrumbBuffer.length === 0) return;
-  const batch = breadcrumbBuffer.splice(0, breadcrumbBuffer.length);
+const BREADCRUMB_CHUNK = 500;
+const MAX_BUFFERED_BREADCRUMBS = 20000;
+
+async function insertBreadcrumbs(points: Breadcrumb[]) {
   const values: unknown[] = [];
-  const placeholders: string[] = [];
-
-  batch.forEach((b, i) => {
-    const base = i * 6;
-    placeholders.push(
-      `($${base + 1}, $${base + 2}, ST_SetSRID(ST_MakePoint($${base + 3}, $${base + 4}), 4326)::geography, $${base + 5}, $${base + 6})`
-    );
-    values.push(b.bookingId, b.driverId, b.lng, b.lat, b.speed, b.heading);
+  const placeholders = points.map((b, i) => {
+    const base = i * 7;
+    values.push(b.bookingId, b.driverId, b.lng, b.lat, b.speed, b.heading, b.recordedAt);
+    return `($${base + 1}, $${base + 2}, ST_SetSRID(ST_MakePoint($${base + 3}, $${base + 4}), 4326)::geography, $${base + 5}, $${base + 6}, $${base + 7})`;
   });
+  await pool.query(
+    `INSERT INTO trip_locations (booking_id, driver_id, location, speed, heading, recorded_at)
+     VALUES ${placeholders.join(', ')}`,
+    values
+  );
+}
 
-  try {
-    await pool.query(
-      `INSERT INTO trip_locations (booking_id, driver_id, location, speed, heading)
-       VALUES ${placeholders.join(', ')}`,
-      values
-    );
-  } catch (err) {
-    console.error('[Tracking] Failed to flush trip breadcrumbs:', err);
+/** True when the database refused the data itself (SQLSTATE 22 = bad value, 23 = constraint). */
+function isBadDataError(err: unknown): boolean {
+  return /^(22|23)/.test(String((err as { code?: string })?.code ?? ''));
+}
+
+export async function flushTripBreadcrumbs() {
+  const batch = breadcrumbBuffer.splice(0, breadcrumbBuffer.length);
+
+  for (let start = 0; start < batch.length; start += BREADCRUMB_CHUNK) {
+    const chunk = batch.slice(start, start + BREADCRUMB_CHUNK);
+    try {
+      await insertBreadcrumbs(chunk);
+    } catch (err) {
+      if (!isBadDataError(err)) {
+        // Database unreachable: keep the points and try again on the next flush
+        console.error('[Tracking] Could not save trip GPS points, will retry:', err);
+        const waiting = [...batch.slice(start), ...breadcrumbBuffer].slice(-MAX_BUFFERED_BREADCRUMBS);
+        breadcrumbBuffer.splice(0, breadcrumbBuffer.length, ...waiting);
+        return;
+      }
+      // One bad point must not cost the others in its batch, so save them one by one
+      for (const point of chunk) {
+        try {
+          await insertBreadcrumbs([point]);
+        } catch (pointErr) {
+          if (!isBadDataError(pointErr)) breadcrumbBuffer.push(point);
+          console.error(`[Tracking] GPS point not saved for booking ${point.bookingId}:`, (pointErr as Error).message);
+        }
+      }
+    }
   }
 }
 
