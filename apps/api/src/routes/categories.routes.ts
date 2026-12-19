@@ -138,7 +138,6 @@ router.post('/estimate', async (req, res, next) => {
       estimatedFare: fare.totalFare,
       ...(tierFares ? { tierFares } : {}),
       nearbyDriversCount: nearbyDrivers.length,
-      nearbyDrivers,
     });
   } catch (err) {
     next(err);

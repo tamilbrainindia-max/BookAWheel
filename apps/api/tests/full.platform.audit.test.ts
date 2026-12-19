@@ -593,6 +593,10 @@ describe('9. CloudFront CDN, Custom Domain SSL, Private S3 OAC & Deploy Invalida
     assert.ok(wf.includes('E1FZU13FYZ65S9'), 'CI workflow must target CloudFront E1FZU13FYZ65S9');
     assert.ok(wf.includes('cloudfront create-invalidation'), 'CI workflow must run CloudFront invalidation');
     assert.ok(!/AKIA[0-9A-Z]{16}/.test(wf), 'CI workflow must never contain hardcoded AWS keys');
+    const ifLines = wf.split(/\r?\n/).filter((l) => /^\s*if:\s*/.test(l));
+    for (const line of ifLines) {
+      assert.ok(!line.includes('secrets.'), `GitHub Actions forbids secrets.* in step if: (${line.trim()})`);
+    }
 
     assert.ok(ps.includes('E1FZU13FYZ65S9'), 'Local deploy script must target CloudFront E1FZU13FYZ65S9');
     assert.ok(ps.includes('cloudfront create-invalidation'), 'Local deploy script must run CloudFront invalidation');
@@ -708,11 +712,15 @@ describe('10. Security Hardening: IDOR, Vehicle Takeover, OTP & Cab Tier Pricing
     const mini = await jsonReq<{
       estimatedFare: number;
       fareMultiplier?: number;
+      nearbyDriversCount?: number;
+      nearbyDrivers?: unknown;
       tierFares?: { mini: number; sedan: number; suv: number };
     }>(`${API_URL}/api/v1/categories/estimate`, {
       method: 'POST',
       body: JSON.stringify({ ...baseBody, cabTier: 'mini' }),
     });
+    assert.equal(mini.body.nearbyDrivers, undefined, 'Public /estimate must never expose driver IDs or GPS coordinates');
+    assert.equal(typeof mini.body.nearbyDriversCount, 'number');
     const sedan = await jsonReq<{ estimatedFare: number; fareMultiplier?: number }>(
       `${API_URL}/api/v1/categories/estimate`,
       { method: 'POST', body: JSON.stringify({ ...baseBody, cabTier: 'sedan' }) }

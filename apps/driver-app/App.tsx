@@ -631,6 +631,35 @@ export default function App() {
     await loadProfile(token);
   }
 
+  function cancelActiveBooking() {
+    if (!token || !activeBooking) return;
+    Alert.alert(
+      'Cancel & Re-dispatch Job?',
+      'This booking will be released back to nearby drivers immediately.',
+      [
+        { text: 'Keep Job', style: 'cancel' },
+        {
+          text: 'Cancel Job',
+          style: 'destructive',
+          onPress: async () => {
+            try {
+              await apiRequest(`/api/v1/bookings/${activeBooking.id}/cancel`, token, {
+                method: 'POST',
+                body: JSON.stringify({ reason: 'Driver cancelled before pickup' }),
+              });
+              setActiveBooking(null);
+              setTrackingContext({ bookingId: undefined });
+              if (isOnline) await startDriverGpsTracking(false);
+              await loadProfile(token);
+            } catch (err) {
+              Alert.alert('Cancel Failed', (err as Error).message);
+            }
+          },
+        },
+      ]
+    );
+  }
+
   function handleDeleteAccount() {
     if (!token) return;
     Alert.alert(
@@ -1286,9 +1315,14 @@ export default function App() {
                   )}
 
                 {activeBooking.status === 'DRIVER_ASSIGNED' && (
-                  <TouchableOpacity style={styles.primaryBtn} onPress={markArrived}>
-                    <Text style={styles.primaryBtnText}>I Have Arrived at Pickup</Text>
-                  </TouchableOpacity>
+                  <View style={{ gap: 8 }}>
+                    <TouchableOpacity style={styles.primaryBtn} onPress={markArrived}>
+                      <Text style={styles.primaryBtnText}>I Have Arrived at Pickup</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity style={styles.dangerBtn} onPress={cancelActiveBooking}>
+                      <Text style={styles.dangerBtnText}>Cancel &amp; Re-dispatch</Text>
+                    </TouchableOpacity>
+                  </View>
                 )}
 
                 {activeBooking.status === 'DRIVER_ARRIVED' && (
@@ -1304,6 +1338,9 @@ export default function App() {
                     />
                     <TouchableOpacity style={styles.primaryBtn} onPress={startRideWithOtp}>
                       <Text style={styles.primaryBtnText}>Verify OTP &amp; Start Trip</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity style={styles.dangerBtn} onPress={cancelActiveBooking}>
+                      <Text style={styles.dangerBtnText}>Cancel &amp; Re-dispatch</Text>
                     </TouchableOpacity>
                   </View>
                 )}

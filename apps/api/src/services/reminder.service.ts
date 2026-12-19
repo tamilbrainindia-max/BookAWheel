@@ -91,10 +91,23 @@ export async function processPrebookingReminders(): Promise<ReminderResult> {
 export async function expireStaleSearchingBookings(): Promise<number> {
   const res = await pool.query(
     `UPDATE bookings
-     SET status = 'EXPIRED', cancel_reason = 'No driver accepted within 15 minutes', updated_at = NOW()
-     WHERE status = 'SEARCHING'
-       AND is_scheduled = FALSE
-       AND updated_at < NOW() - INTERVAL '15 minutes'
+     SET status = 'EXPIRED',
+         cancel_reason = CASE
+           WHEN status = 'SCHEDULED' THEN 'Pre-booking expired (missed scheduled time)'
+           ELSE 'No driver accepted within 15 minutes'
+         END,
+         updated_at = NOW()
+     WHERE (
+         status = 'SEARCHING'
+         AND is_scheduled = FALSE
+         AND updated_at < NOW() - INTERVAL '15 minutes'
+       )
+       OR (
+         status = 'SCHEDULED'
+         AND is_scheduled = TRUE
+         AND scheduled_at IS NOT NULL
+         AND scheduled_at < NOW() - INTERVAL '30 minutes'
+       )
      RETURNING id`
   );
   if (res.rows.length > 0) {

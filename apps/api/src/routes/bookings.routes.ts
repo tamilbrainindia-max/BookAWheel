@@ -275,15 +275,20 @@ router.get('/', authenticate, async (req, res, next) => {
   }
 });
 
-// Driver: list open INSTANT (SEARCHING) requests matching driver's verified vehicle categories
+// Driver: list open INSTANT (SEARCHING) requests matching driver's verified vehicle categories within search radius
 router.get('/open/available', authenticate, requireRole('DRIVER'), async (req, res, next) => {
   try {
     const result = await pool.query(
       `${BOOKING_SELECT}
+       JOIN driver_profiles dp_me ON dp_me.user_id = $1
        WHERE b.status = 'SEARCHING'
          AND b.is_scheduled = FALSE
          AND b.category_id IN (
            SELECT category_id FROM vehicles WHERE driver_id = $1 AND is_active = TRUE AND is_verified = TRUE
+         )
+         AND (
+           dp_me.current_location IS NULL
+           OR ST_DWithin(b.pickup_location, dp_me.current_location, vc.search_radius_km * 1000)
          )
        ORDER BY b.created_at DESC
        LIMIT 20`,
@@ -406,13 +411,15 @@ router.post('/:id/accept', authenticate, requireRole('DRIVER'), async (req, res,
         err.status = 409;
         throw err;
       }
-      // Prevent a driver from accepting multiple concurrent active instant rides
+      // Prevent a driver from accepting multiple concurrent active rides (including active pre-booked trips)
       if (!booking.is_scheduled) {
         const busyRes = await client.query(
           `SELECT id FROM bookings
            WHERE driver_id = $1
-             AND is_scheduled = FALSE
-             AND status IN ('DRIVER_ASSIGNED', 'DRIVER_ARRIVED', 'IN_PROGRESS', 'PAUSED')
+             AND (
+               status IN ('DRIVER_ARRIVED', 'IN_PROGRESS', 'PAUSED')
+               OR (is_scheduled = FALSE AND status = 'DRIVER_ASSIGNED')
+             )
            LIMIT 1`,
           [driverId]
         );
@@ -840,13 +847,27 @@ router.post('/:id/cancel', authenticate, async (req, res, next) => {
           radiusKm
         );
         const offer = stripUnassignedCustomerPii(formatBookingRow(updated, false));
-        for (const d of nearby) {
-          if (d.driverId === driverId) continue;
+        const otherDrivers = nearby.filter((d) => d.driverId !== driverId);
+        for (const d of otherDrivers) {
           io.to(`user:${d.driverId}`).emit(SOCKET_EVENTS.BOOKING_NEW_REQUEST, {
             booking: offer,
             distanceToPickupKm: d.distanceKm,
             expiresInSec: 30,
           });
+        }
+        if (otherDrivers.length > 0) {
+          const tokenRows = await pool.query(
+            `SELECT fcm_token FROM users WHERE id = ANY($1::uuid[]) AND fcm_token IS NOT NULL`,
+            [otherDrivers.map((d) => d.driverId)]
+          );
+          for (const tr of tokenRows.rows) {
+            void sendPushNotification({
+              fcmToken: tr.fcm_token,
+              title: `🚕 New ${offer.categoryName} Request • ₹${offer.estimatedFare}`,
+              body: `Pickup: ${offer.pickupAddress}`,
+              data: { bookingId: offer.id, type: 'NEW_REQUEST' },
+            });
+          }
         }
       }
 

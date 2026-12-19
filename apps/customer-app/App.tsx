@@ -452,6 +452,16 @@ export default function App() {
     else if (catRes.categories.length > 0) setSelectedCat(catRes.categories[0]);
 
     setHistory(histRes.bookings);
+    // Auto-restore active/ongoing ride if customer restarts the app mid-booking
+    const ongoing = (histRes.bookings || []).find((b: any) =>
+      ['SEARCHING', 'SCHEDULED', 'DRIVER_ASSIGNED', 'DRIVER_ARRIVED', 'IN_PROGRESS', 'PAUSED'].includes(
+        b.status
+      )
+    );
+    if (ongoing) {
+      setActiveBooking(ongoing);
+      socketRef.current?.emit('booking:join', ongoing.id);
+    }
     setSavedPlaces(saved);
     setRecentPlaces(recent);
     if (meRes?.user?.phone) setCustomerPhone(meRes.user.phone);
@@ -623,7 +633,7 @@ export default function App() {
   // Reliable 4-second polling fallback so Customer screen NEVER gets stuck on SEARCHING/IN_PROGRESS
   useEffect(() => {
     if (!token || !activeBooking?.id) return;
-    if (['PAID', 'CANCELLED'].includes(activeBooking.status)) return;
+    if (['PAID', 'CANCELLED_BY_CUSTOMER', 'CANCELLED_BY_DRIVER', 'EXPIRED'].includes(activeBooking.status)) return;
 
     const bookingId = activeBooking.id;
     const poll = async () => {
@@ -635,7 +645,11 @@ export default function App() {
             if (merged) notifyBookingStatusChange(merged);
             return merged;
           });
-          if (['COMPLETED', 'PAID', 'CANCELLED'].includes(res.booking.status)) {
+          if (
+            ['COMPLETED', 'PAID', 'CANCELLED_BY_CUSTOMER', 'CANCELLED_BY_DRIVER', 'EXPIRED'].includes(
+              res.booking.status
+            )
+          ) {
             const histRes = await apiRequest<{ bookings: any[] }>('/api/v1/bookings', token).catch(
               () => null
             );
@@ -1097,6 +1111,27 @@ export default function App() {
               <TouchableOpacity style={styles.dangerBtn} onPress={cancelBooking}>
                 <Text style={styles.dangerBtnText}>Cancel Booking</Text>
               </TouchableOpacity>
+            )}
+
+            {['EXPIRED', 'CANCELLED_BY_CUSTOMER', 'CANCELLED_BY_DRIVER'].includes(
+              activeBooking.status
+            ) && (
+              <View style={{ gap: 10 }}>
+                <Text style={[styles.meta, { color: '#fbbf24', textAlign: 'center', fontWeight: '700' }]}>
+                  {activeBooking.status === 'EXPIRED'
+                    ? 'No driver found within 15 minutes — this booking has expired.'
+                    : 'This booking was cancelled.'}
+                </Text>
+                <TouchableOpacity
+                  style={styles.primaryBtn}
+                  onPress={() => {
+                    setActiveBooking(null);
+                    setDriverLiveLoc(null);
+                  }}
+                >
+                  <Text style={styles.primaryBtnText}>Book Again</Text>
+                </TouchableOpacity>
+              </View>
             )}
 
             {['COMPLETED', 'PAID'].includes(activeBooking.status) && (
