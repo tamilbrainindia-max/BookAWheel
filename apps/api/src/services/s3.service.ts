@@ -32,12 +32,14 @@ export async function uploadKycImageToS3(
 
 export async function signKycUrl(storedUrl: string | null | undefined): Promise<string | null> {
   if (!storedUrl) return null;
-  if (!storedUrl.startsWith('s3://')) return storedUrl;
+  if (!storedUrl.startsWith('s3://')) return null;
   const withoutScheme = storedUrl.slice(5);
   const slashIdx = withoutScheme.indexOf('/');
   if (slashIdx <= 0) return null;
   const bucket = withoutScheme.slice(0, slashIdx);
+  if (bucket !== S3_KYC_BUCKET) return null;
   const key = withoutScheme.slice(slashIdx + 1);
+  if (!key || key.includes('..')) return null;
   try {
     return await getSignedUrl(s3, new GetObjectCommand({ Bucket: bucket, Key: key }), {
       expiresIn: 900, // 15 minutes

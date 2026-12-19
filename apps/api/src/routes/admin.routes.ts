@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { pool } from '../config/db';
 import { authenticate, requireRole } from '../middleware/auth';
 import { signKycUrl } from '../services/s3.service';
+import { setDriverOfflineInRedis } from '../services/tracking.service';
 import { processPrebookingReminders } from '../services/reminder.service';
 import { sendPushNotification } from '../services/push.service';
 import { getIO } from '../sockets';
@@ -164,9 +165,21 @@ router.patch('/drivers/:driverId/kyc', async (req, res, next) => {
       await pool.query(`UPDATE vehicles SET is_verified = TRUE WHERE driver_id = $1`, [driverId]);
     } else {
       await pool.query(
-        `UPDATE driver_profiles SET kyc_status = 'REJECTED', kyc_rejection_reason = $2, updated_at = NOW() WHERE user_id = $1`,
+        `UPDATE driver_profiles
+         SET kyc_status = 'REJECTED',
+             kyc_rejection_reason = $2,
+             is_online = FALSE,
+             updated_at = NOW()
+         WHERE user_id = $1`,
         [driverId, body.reason ?? 'Documents rejected']
       );
+      await pool.query(`UPDATE vehicles SET is_verified = FALSE WHERE driver_id = $1`, [driverId]);
+      await setDriverOfflineInRedis(driverId).catch(() => null);
+      try {
+        getIO().in(`user:${driverId}`).disconnectSockets(true);
+      } catch {
+        // Non-blocking
+      }
     }
 
     res.json({ ok: true, status: body.status });
@@ -680,6 +693,16 @@ router.patch('/drivers/:id', async (req, res, next) => {
           body.kycStatus ?? null,
         ]
       );
+    }
+
+    if (body.isActive === false || body.kycStatus === 'REJECTED') {
+      await pool.query(`UPDATE driver_profiles SET is_online = FALSE WHERE user_id = $1`, [driverId]);
+      await setDriverOfflineInRedis(driverId).catch(() => null);
+      try {
+        getIO().in(`user:${driverId}`).disconnectSockets(true);
+      } catch {
+        // Non-blocking
+      }
     }
 
     res.json({ ok: true, message: 'Driver details updated successfully' });

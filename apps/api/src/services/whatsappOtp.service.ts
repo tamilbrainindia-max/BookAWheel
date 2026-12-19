@@ -25,6 +25,13 @@ function normalizeIndianPhone(phone: string): string {
  */
 async function deliverWhatsAppOtp(phone: string, otp: string): Promise<'whatsapp' | 'mock'> {
   if (!env.WHATSAPP_PHONE_NUMBER_ID || !env.WHATSAPP_ACCESS_TOKEN) {
+    if (env.NODE_ENV !== 'development') {
+      const err = new Error(
+        'WhatsApp OTP login is currently unavailable. Please sign in with your PIN.'
+      ) as Error & { status?: number };
+      err.status = 503;
+      throw err;
+    }
     console.log(`[WhatsApp OTP Mock] Phone: ${phone} | Login OTP: ${otp}`);
     return 'mock';
   }

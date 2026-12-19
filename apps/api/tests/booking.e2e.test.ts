@@ -54,7 +54,7 @@ describe('BookAWheel End-to-End API Integration Tests', () => {
   it('2. Admin login + register fresh Customer, Auto Driver, and JCB Operator', async () => {
     const admin = await api<{ token: string }>('/api/v1/auth/login', null, {
       method: 'POST',
-      body: JSON.stringify({ phone: '9999999999', pin: '1234' }),
+      body: JSON.stringify({ phone: '9999999999', pin: process.env.TEST_ADMIN_PIN || '1234' }),
     });
     assert.equal(admin.status, 200);
     adminToken = admin.data.token;
@@ -84,10 +84,14 @@ describe('BookAWheel End-to-End API Integration Tests', () => {
   });
 
   it('3. Drivers submit KYC & Admin approves Auto on COMMISSION (limit ₹100) and JCB on SUBSCRIPTION (0% comm)', async () => {
+    const kycBucket = process.env.S3_KYC_BUCKET || 'bookawheel-kyc-038740786516';
     const kyc1 = await api('/api/v1/drivers/kyc', autoDriverToken, {
       method: 'POST',
       body: JSON.stringify({
         licenseNo: 'TN-TEST-01',
+        selfieUrl: `s3://${kycBucket}/drivers/${autoDriverId}/selfie.png`,
+        licenseDocUrl: `s3://${kycBucket}/drivers/${autoDriverId}/license.png`,
+        rcDocUrl: `s3://${kycBucket}/drivers/${autoDriverId}/rc.png`,
         categoryId: autoCatId,
         regNumber: `TN-01-TA-${Math.floor(1000 + Math.random() * 8999)}`,
         model: 'Bajaj RE',
@@ -99,6 +103,9 @@ describe('BookAWheel End-to-End API Integration Tests', () => {
       method: 'POST',
       body: JSON.stringify({
         licenseNo: 'TN-TEST-02',
+        selfieUrl: `s3://${kycBucket}/drivers/${jcbDriverId}/selfie.png`,
+        licenseDocUrl: `s3://${kycBucket}/drivers/${jcbDriverId}/license.png`,
+        rcDocUrl: `s3://${kycBucket}/drivers/${jcbDriverId}/rc.png`,
         categoryId: jcbCatId,
         regNumber: `TN-01-TJ-${Math.floor(1000 + Math.random() * 8999)}`,
         model: 'JCB 3DX',

@@ -2,7 +2,11 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { pool } from '../config/db';
 import { getRouteMetrics } from '../services/routing.service';
-import { calculateEstimatedFare } from '../services/fare.service';
+import {
+  CAB_TIER_MULTIPLIERS,
+  calculateEstimatedFare,
+  resolveCabTierMultiplier,
+} from '../services/fare.service';
 import { findNearbyDrivers } from '../services/tracking.service';
 
 const router = Router();
@@ -49,6 +53,7 @@ const estimateSchema = z.object({
   dropLat: z.number().optional(),
   dropLng: z.number().optional(),
   estimatedHours: z.number().min(1).max(24).optional(),
+  cabTier: z.enum(['mini', 'sedan', 'suv']).optional(),
 });
 
 router.post('/estimate', async (req, res, next) => {
@@ -83,10 +88,12 @@ router.post('/estimate', async (req, res, next) => {
       routeSource = metrics.source;
     }
 
+    const fareMultiplier = resolveCabTierMultiplier(cat.slug, body.cabTier);
     const fare = calculateEstimatedFare(cat, {
       distanceKm,
       durationMin,
       estimatedHours: body.estimatedHours,
+      fareMultiplier,
     });
 
     const nearbyDrivers = await findNearbyDrivers(
@@ -96,6 +103,30 @@ router.post('/estimate', async (req, res, next) => {
       Number(cat.search_radius_km)
     );
 
+    const tierFares =
+      String(cat.slug || '').toLowerCase() === 'car'
+        ? {
+            mini: calculateEstimatedFare(cat, {
+              distanceKm,
+              durationMin,
+              estimatedHours: body.estimatedHours,
+              fareMultiplier: CAB_TIER_MULTIPLIERS.mini,
+            }).totalFare,
+            sedan: calculateEstimatedFare(cat, {
+              distanceKm,
+              durationMin,
+              estimatedHours: body.estimatedHours,
+              fareMultiplier: CAB_TIER_MULTIPLIERS.sedan,
+            }).totalFare,
+            suv: calculateEstimatedFare(cat, {
+              distanceKm,
+              durationMin,
+              estimatedHours: body.estimatedHours,
+              fareMultiplier: CAB_TIER_MULTIPLIERS.suv,
+            }).totalFare,
+          }
+        : undefined;
+
     res.json({
       categoryId: cat.id,
       categoryName: cat.name,
@@ -103,7 +134,9 @@ router.post('/estimate', async (req, res, next) => {
       distanceKm,
       durationMin,
       routeSource,
+      fareMultiplier,
       estimatedFare: fare.totalFare,
+      ...(tierFares ? { tierFares } : {}),
       nearbyDriversCount: nearbyDrivers.length,
       nearbyDrivers,
     });

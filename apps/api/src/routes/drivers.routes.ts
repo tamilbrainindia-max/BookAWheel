@@ -5,11 +5,13 @@ import { SOCKET_EVENTS } from '@bookawheel/shared';
 import { pool } from '../config/db';
 import { authenticate, requireRole } from '../middleware/auth';
 import {
+  checkDriverOnlineEligibility,
+  isDriverAssignedToActiveBooking,
   setDriverOfflineInRedis,
   setDriverOnlineInRedis,
   updateDriverLocation,
 } from '../services/tracking.service';
-import { uploadKycImageToS3 } from '../services/s3.service';
+import { uploadKycImageToS3, S3_KYC_BUCKET } from '../services/s3.service';
 import { getIO } from '../sockets';
 
 const router = Router();
@@ -54,6 +56,12 @@ router.post(
   }
 );
 
+function isOwnKycUrl(url: string | undefined, driverId: string): boolean {
+  if (!url) return true; // optional fields (RC, insurance) may be empty
+  const prefix = `s3://${S3_KYC_BUCKET}/drivers/${driverId}/`;
+  return url.startsWith(prefix) && !url.includes('..');
+}
+
 // Submit KYC & Register Vehicle (supports both Vehicle Owner+Driver and Acting Driver without vehicle)
 const kycSchema = z.object({
   isActingDriver: z.boolean().optional().default(false),
@@ -74,6 +82,12 @@ router.post('/kyc', authenticate, requireRole('DRIVER'), async (req, res, next) 
     const body = kycSchema.parse(req.body);
     const driverId = req.user!.userId;
 
+    const docUrls = [body.selfieUrl, body.licenseDocUrl, body.rcDocUrl, body.insuranceDocUrl];
+    if (!docUrls.every((u) => isOwnKycUrl(u, driverId))) {
+      res.status(400).json({ error: 'Invalid document link. Please re-upload your documents in the app.' });
+      return;
+    }
+
     if (!body.isActingDriver) {
       if (!body.categoryId || !body.regNumber || body.regNumber.trim().length < 4 || !body.model) {
         res.status(400).json({
@@ -85,6 +99,40 @@ router.post('/kyc', authenticate, requireRole('DRIVER'), async (req, res, next) 
         res.status(400).json({ error: 'RC Book photo upload is required for vehicle drivers.' });
         return;
       }
+    }
+
+    const uRes = await pool.query('SELECT name, phone FROM users WHERE id = $1', [driverId]);
+    const userName = uRes.rows[0]?.name || 'Driver';
+    const userPhone = uRes.rows[0]?.phone || '';
+
+    let resolvedCategoryId = body.categoryId;
+    let resolvedReg = (body.regNumber || '').trim().toUpperCase();
+    let resolvedModel = (body.model || '').trim();
+
+    if (body.isActingDriver) {
+      const actCat = await pool.query(
+        `SELECT id FROM vehicle_categories WHERE slug = 'acting-driver' LIMIT 1`
+      );
+      if (!actCat.rows[0]) {
+        res.status(500).json({ error: 'Acting Driver category is not configured yet' });
+        return;
+      }
+      resolvedCategoryId = actCat.rows[0].id;
+      resolvedReg = `ACTING-${driverId.slice(0, 8).toUpperCase()}`;
+      resolvedModel = `Acting Driver (${body.transmissionSkills || 'Manual & Automatic'})`;
+    }
+
+    // Prevent vehicle takeover BEFORE mutating driver_profiles so a mistyped reg_number
+    // never resets an already-approved driver's KYC status to PENDING.
+    const existingVeh = await pool.query(
+      `SELECT driver_id FROM vehicles WHERE reg_number = $1 LIMIT 1`,
+      [resolvedReg]
+    );
+    if (existingVeh.rows[0] && existingVeh.rows[0].driver_id !== driverId) {
+      res.status(409).json({
+        error: 'This vehicle registration number is already registered to another driver.',
+      });
+      return;
     }
 
     await pool.query(
@@ -107,27 +155,6 @@ router.post('/kyc', authenticate, requireRole('DRIVER'), async (req, res, next) 
       ]
     );
 
-    const uRes = await pool.query('SELECT name, phone FROM users WHERE id = $1', [driverId]);
-    const userName = uRes.rows[0]?.name || 'Driver';
-    const userPhone = uRes.rows[0]?.phone || '';
-
-    let resolvedCategoryId = body.categoryId;
-    let resolvedReg = (body.regNumber || '').trim().toUpperCase();
-    let resolvedModel = (body.model || '').trim();
-
-    if (body.isActingDriver) {
-      const actCat = await pool.query(
-        `SELECT id FROM vehicle_categories WHERE slug = 'acting-driver' LIMIT 1`
-      );
-      if (!actCat.rows[0]) {
-        res.status(500).json({ error: 'Acting Driver category is not configured yet' });
-        return;
-      }
-      resolvedCategoryId = actCat.rows[0].id;
-      resolvedReg = `ACTING-${userPhone.slice(-4) || driverId.slice(0, 4).toUpperCase()}`;
-      resolvedModel = `Acting Driver (${body.transmissionSkills || 'Manual & Automatic'})`;
-    }
-
     const vehicleRes = await pool.query(
       `INSERT INTO vehicles (driver_id, category_id, reg_number, model, capacity, rc_doc_url, insurance_doc_url)
        VALUES ($1, $2, $3, $4, $5, $6, $7)
@@ -137,6 +164,7 @@ router.post('/kyc', authenticate, requireRole('DRIVER'), async (req, res, next) 
            category_id = EXCLUDED.category_id,
            rc_doc_url = COALESCE(EXCLUDED.rc_doc_url, vehicles.rc_doc_url),
            insurance_doc_url = COALESCE(EXCLUDED.insurance_doc_url, vehicles.insurance_doc_url)
+       WHERE vehicles.driver_id = $1
        RETURNING *`,
       [
         driverId,
@@ -186,25 +214,9 @@ router.post('/status', authenticate, requireRole('DRIVER'), async (req, res, nex
 
     const driverId = req.user!.userId;
     if (body.isOnline) {
-      const profRes = await pool.query(
-        `SELECT billing_model, commission_due::float, credit_limit::float, subscription_expires_at
-         FROM driver_profiles WHERE user_id = $1`,
-        [driverId]
-      );
-      const p = profRes.rows[0];
-      if (p?.billing_model === 'COMMISSION' && p.commission_due >= p.credit_limit) {
-        res.status(402).json({
-          error: `Commission due (₹${p.commission_due}) reached your ₹${p.credit_limit} limit. Pay Admin to go online.`,
-        });
-        return;
-      }
-      if (
-        p?.billing_model === 'SUBSCRIPTION' &&
-        (!p.subscription_expires_at || new Date(p.subscription_expires_at).getTime() < Date.now())
-      ) {
-        res.status(402).json({
-          error: 'Your Subscription Pass expired. Please renew with Admin to go online.',
-        });
+      const elig = await checkDriverOnlineEligibility(driverId, body.categoryId);
+      if (!elig.ok) {
+        res.status(elig.status).json({ error: elig.error });
         return;
       }
     }
@@ -241,20 +253,42 @@ router.post('/location', authenticate, requireRole('DRIVER'), async (req, res, n
       })
       .parse(req.body);
 
+    const driverId = req.user!.userId;
+    let verifiedBookingId: string | undefined = undefined;
+    if (body.bookingId) {
+      const ownsBooking = await isDriverAssignedToActiveBooking(driverId, body.bookingId);
+      if (ownsBooking) {
+        verifiedBookingId = body.bookingId;
+      }
+    }
+
+    const elig = await checkDriverOnlineEligibility(driverId);
+    // Keep live tracking alive for an active trip even if subscription/limit expires mid-ride,
+    // but only publish to the Redis dispatch pool when fully eligible.
+    if (!elig.ok && !verifiedBookingId) {
+      res.status(elig.status).json({ error: elig.error });
+      return;
+    }
+
     const payload = {
-      driverId: req.user!.userId,
-      ...body,
+      driverId,
+      lat: body.lat,
+      lng: body.lng,
+      heading: body.heading,
+      speed: body.speed,
+      categoryId: elig.ok ? body.categoryId : undefined,
+      bookingId: verifiedBookingId,
       timestamp: body.timestamp ?? Date.now(),
     };
 
     await updateDriverLocation(payload);
     const io = getIO();
-    if (payload.bookingId) {
-      io.to(`booking:${payload.bookingId}`).emit(SOCKET_EVENTS.BOOKING_DRIVER_LOCATION, payload);
+    if (verifiedBookingId) {
+      io.to(`booking:${verifiedBookingId}`).emit(SOCKET_EVENTS.BOOKING_DRIVER_LOCATION, payload);
     }
     io.to('admin:fleet').emit(SOCKET_EVENTS.ADMIN_FLEET_LOCATION, payload);
 
-    res.json({ ok: true });
+    res.json({ ok: true, bookingTracked: Boolean(verifiedBookingId) });
   } catch (err) {
     next(err);
   }

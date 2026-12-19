@@ -17,9 +17,23 @@ export interface FareBreakdown {
   driverEarning: number;
 }
 
+export const CAB_TIER_MULTIPLIERS: Record<'mini' | 'sedan' | 'suv', number> = {
+  mini: 1.0,
+  sedan: 1.15,
+  suv: 1.45,
+};
+
+export function resolveCabTierMultiplier(categorySlug?: string | null, cabTier?: string): number {
+  if (String(categorySlug || '').toLowerCase() !== 'car') return 1.0;
+  if (cabTier === 'mini' || cabTier === 'sedan' || cabTier === 'suv') {
+    return CAB_TIER_MULTIPLIERS[cabTier];
+  }
+  return 1.0;
+}
+
 export function calculateEstimatedFare(
   cat: CategoryPricing,
-  params: { distanceKm?: number; durationMin?: number; estimatedHours?: number }
+  params: { distanceKm?: number; durationMin?: number; estimatedHours?: number; fareMultiplier?: number }
 ): FareBreakdown {
   const baseFare = Number(cat.base_fare);
   const perKm = Number(cat.per_km_rate);
@@ -28,6 +42,7 @@ export function calculateEstimatedFare(
   const minHours = Number(cat.min_hours) || 1;
   const mobilization = Number(cat.mobilization_fee);
   const commissionPct = Number(cat.commission_pct);
+  const multiplier = Math.max(1.0, Number(params.fareMultiplier ?? 1.0));
 
   let raw = 0;
   if (cat.booking_mode === 'HOURLY_SITE') {
@@ -44,7 +59,7 @@ export function calculateEstimatedFare(
     raw = baseFare + dist * perKm + mins * perMin;
   }
 
-  const totalFare = Math.max(30, Math.round(raw));
+  const totalFare = Math.max(30, Math.round(raw * multiplier));
   const commissionAmount = Math.round((totalFare * commissionPct) / 100);
   const driverEarning = totalFare - commissionAmount;
 

@@ -2,6 +2,7 @@ import { Request, Response, NextFunction } from 'express';
 import jwt from 'jsonwebtoken';
 import { UserRole } from '@bookawheel/shared';
 import { env } from '../config/env';
+import { pool } from '../config/db';
 
 export interface AuthPayload {
   userId: string;
@@ -27,14 +28,23 @@ export function verifyToken(token: string): AuthPayload {
   return jwt.verify(token, env.JWT_SECRET) as AuthPayload;
 }
 
-export function authenticate(req: Request, res: Response, next: NextFunction) {
+export async function authenticate(req: Request, res: Response, next: NextFunction) {
   const header = req.headers.authorization;
   if (!header || !header.startsWith('Bearer ')) {
     res.status(401).json({ error: 'Missing or invalid authorization token' });
     return;
   }
   try {
-    req.user = verifyToken(header.slice(7));
+    const payload = verifyToken(header.slice(7));
+    const userRes = await pool.query(`SELECT is_active, role FROM users WHERE id = $1`, [
+      payload.userId,
+    ]);
+    const row = userRes.rows[0];
+    if (!row || !row.is_active) {
+      res.status(401).json({ error: 'Account is suspended or deleted. Please contact support.' });
+      return;
+    }
+    req.user = { ...payload, role: row.role as UserRole };
     next();
   } catch {
     res.status(401).json({ error: 'Token expired or invalid' });

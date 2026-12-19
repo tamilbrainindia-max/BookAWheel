@@ -116,6 +116,7 @@ CREATE TABLE IF NOT EXISTS bookings (
   work_notes TEXT,
   start_otp VARCHAR(6) NOT NULL,
   otp_attempts INTEGER NOT NULL DEFAULT 0,
+  fare_multiplier NUMERIC(4, 2) NOT NULL DEFAULT 1.00,
   estimated_fare NUMERIC(10, 2) NOT NULL DEFAULT 0,
   final_fare NUMERIC(10, 2),
   commission_amount NUMERIC(10, 2),
@@ -180,3 +181,9 @@ CREATE TABLE IF NOT EXISTS ratings (
   comment TEXT,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+-- Idempotent column migrations for existing databases
+ALTER TABLE driver_profiles ADD COLUMN IF NOT EXISTS selfie_url TEXT;
+ALTER TABLE driver_profiles ADD COLUMN IF NOT EXISTS is_acting_driver BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE driver_profiles ADD COLUMN IF NOT EXISTS transmission_skills VARCHAR(40);
+ALTER TABLE bookings ADD COLUMN IF NOT EXISTS fare_multiplier NUMERIC(4, 2) NOT NULL DEFAULT 1.00;

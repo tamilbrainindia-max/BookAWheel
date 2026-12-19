@@ -5,7 +5,11 @@ import { SOCKET_EVENTS } from '@bookawheel/shared';
 import { pool, withTransaction } from '../config/db';
 import { authenticate, requireRole } from '../middleware/auth';
 import { getRouteMetrics } from '../services/routing.service';
-import { calculateEstimatedFare, computeWorkMinutes } from '../services/fare.service';
+import {
+  calculateEstimatedFare,
+  computeWorkMinutes,
+  resolveCabTierMultiplier,
+} from '../services/fare.service';
 import { findNearbyDrivers } from '../services/tracking.service';
 import { sendPushNotification } from '../services/push.service';
 import { getIO } from '../sockets';
@@ -83,6 +87,14 @@ async function getBookingById(id: string | string[] | undefined) {
   return res.rows[0] ?? null;
 }
 
+function stripUnassignedCustomerPii(booking: ReturnType<typeof formatBookingRow>) {
+  return {
+    ...booking,
+    customerName: 'Verified Customer',
+    customerPhone: null,
+  };
+}
+
 const createBookingSchema = z.object({
   categoryId: z.string().uuid(),
   pickupLat: z.number(),
@@ -96,6 +108,7 @@ const createBookingSchema = z.object({
   paymentMethod: z.enum(['CASH', 'UPI', 'ONLINE']).default('CASH'),
   isScheduled: z.boolean().optional().default(false),
   scheduledAt: z.string().datetime().optional(),
+  cabTier: z.enum(['mini', 'sedan', 'suv']).optional(),
 });
 
 // Create a new booking (Customer)
@@ -126,10 +139,12 @@ router.post('/', authenticate, requireRole('CUSTOMER'), async (req, res, next) =
       durationMin = metrics.durationMin;
     }
 
+    const fareMultiplier = resolveCabTierMultiplier(cat.slug, body.cabTier);
     const fare = calculateEstimatedFare(cat, {
       distanceKm: distanceKm ?? 0,
       durationMin,
       estimatedHours: body.estimatedHours,
+      fareMultiplier,
     });
 
     // Validate pre-booking datetime when isScheduled = true
@@ -157,13 +172,13 @@ router.post('/', authenticate, requireRole('CUSTOMER'), async (req, res, next) =
         pickup_location, pickup_address,
         drop_location, drop_address,
         estimated_hours, work_notes, start_otp,
-        estimated_fare, distance_km, payment_method
+        estimated_fare, distance_km, payment_method, fare_multiplier
       ) VALUES (
         $1, $2, $3, $4,
         $5, $6,
         ST_SetSRID(ST_MakePoint($7, $8), 4326)::geography, $9,
         CASE WHEN $10::double precision IS NOT NULL THEN ST_SetSRID(ST_MakePoint($11, $10), 4326)::geography ELSE NULL END,
-        $12, $13, $14, $15, $16, $17, $18
+        $12, $13, $14, $15, $16, $17, $18, $19
       ) RETURNING id`,
       [
         req.user!.userId,
@@ -184,12 +199,13 @@ router.post('/', authenticate, requireRole('CUSTOMER'), async (req, res, next) =
         fare.totalFare,
         distanceKm,
         body.paymentMethod,
+        fareMultiplier,
       ]
     );
 
     const bookingRow = await getBookingById(inserted.rows[0].id);
     const customerBooking = formatBookingRow(bookingRow, true);
-    const driverPayload = formatBookingRow(bookingRow, false);
+    const driverPayload = stripUnassignedCustomerPii(formatBookingRow(bookingRow, false));
 
     // Pre-bookings stay in the dedicated SCHEDULED queue (do NOT spam instant live radar)
     if (body.isScheduled) {
@@ -273,7 +289,7 @@ router.get('/open/available', authenticate, requireRole('DRIVER'), async (req, r
        LIMIT 20`,
       [req.user!.userId]
     );
-    res.json({ bookings: result.rows.map((r) => formatBookingRow(r, false)) });
+    res.json({ bookings: result.rows.map((r) => stripUnassignedCustomerPii(formatBookingRow(r, false))) });
   } catch (err) {
     next(err);
   }
@@ -296,7 +312,7 @@ router.get('/scheduled/open', authenticate, requireRole('DRIVER'), async (req, r
        LIMIT 30`,
       [req.user!.userId]
     );
-    res.json({ bookings: result.rows.map((r) => formatBookingRow(r, false)) });
+    res.json({ bookings: result.rows.map((r) => stripUnassignedCustomerPii(formatBookingRow(r, false))) });
   } catch (err) {
     next(err);
   }
@@ -390,6 +406,25 @@ router.post('/:id/accept', authenticate, requireRole('DRIVER'), async (req, res,
         err.status = 409;
         throw err;
       }
+      // Prevent a driver from accepting multiple concurrent active instant rides
+      if (!booking.is_scheduled) {
+        const busyRes = await client.query(
+          `SELECT id FROM bookings
+           WHERE driver_id = $1
+             AND is_scheduled = FALSE
+             AND status IN ('DRIVER_ASSIGNED', 'DRIVER_ARRIVED', 'IN_PROGRESS', 'PAUSED')
+           LIMIT 1`,
+          [driverId]
+        );
+        if (busyRes.rows.length > 0) {
+          const err = new Error(
+            'Complete your current active trip before accepting another booking.'
+          ) as Error & { status?: number };
+          err.status = 409;
+          throw err;
+        }
+      }
+
       // Enforce 5-hour Admin-first window on SCHEDULED pre-bookings
       if (booking.status === 'SCHEDULED' && booking.scheduled_at) {
         const fiveHoursFromNow = Date.now() + 5 * 60 * 60 * 1000;
@@ -678,6 +713,7 @@ router.post('/:id/complete', authenticate, requireRole('DRIVER'), async (req, re
         distanceKm: Number(b.distance_km ?? 0),
         durationMin: workMinutes ?? 0,
         estimatedHours: billableHours,
+        fareMultiplier: Number(b.fare_multiplier ?? 1.0),
       });
 
       // Subscription drivers keep 100% of fare (0% commission); Commission drivers owe platform %
@@ -757,28 +793,82 @@ router.post('/:id/confirm-payment', authenticate, requireRole('DRIVER'), async (
   }
 });
 
-// Cancel booking (Customer or Driver before IN_PROGRESS)
+// Cancel booking (Customer cancels permanently; Driver cancellation before IN_PROGRESS re-dispatches cleanly)
 router.post('/:id/cancel', authenticate, async (req, res, next) => {
   try {
     const reason = (req.body?.reason as string | undefined) ?? 'Cancelled by user';
-    const nextStatus =
-      req.user!.role === 'DRIVER' ? 'CANCELLED_BY_DRIVER' : 'CANCELLED_BY_CUSTOMER';
+    const bookingId = paramStr(req.params.id);
+
+    if (req.user!.role === 'DRIVER') {
+      const driverId = req.user!.userId;
+      const result = await pool.query(
+        `UPDATE bookings
+         SET status = CASE WHEN is_scheduled = TRUE THEN 'SCHEDULED' ELSE 'SEARCHING' END,
+             driver_id = NULL,
+             vehicle_id = NULL,
+             cancel_reason = $2,
+             updated_at = NOW()
+         WHERE id = $1
+           AND driver_id = $3
+           AND status IN ('DRIVER_ASSIGNED', 'DRIVER_ARRIVED')
+         RETURNING id, is_scheduled, category_id,
+                   ST_Y(pickup_location::geometry) AS pickup_lat,
+                   ST_X(pickup_location::geometry) AS pickup_lng`,
+        [bookingId, reason, driverId]
+      );
+      if (result.rows.length === 0) {
+        res.status(400).json({ error: 'Booking cannot be cancelled at this stage' });
+        return;
+      }
+
+      const row = result.rows[0];
+      const updated = await getBookingById(bookingId);
+      const io = getIO();
+      io.to(`booking:${updated.id}`).emit(SOCKET_EVENTS.BOOKING_UPDATED, formatBookingRow(updated, false));
+
+      // Re-dispatch instant booking to other nearby drivers (excluding cancelling driver)
+      if (!row.is_scheduled) {
+        const catRes = await pool.query(
+          `SELECT search_radius_km FROM vehicle_categories WHERE id = $1`,
+          [row.category_id]
+        );
+        const radiusKm = Number(catRes.rows[0]?.search_radius_km ?? 10);
+        const nearby = await findNearbyDrivers(
+          row.category_id,
+          Number(row.pickup_lat),
+          Number(row.pickup_lng),
+          radiusKm
+        );
+        const offer = stripUnassignedCustomerPii(formatBookingRow(updated, false));
+        for (const d of nearby) {
+          if (d.driverId === driverId) continue;
+          io.to(`user:${d.driverId}`).emit(SOCKET_EVENTS.BOOKING_NEW_REQUEST, {
+            booking: offer,
+            distanceToPickupKm: d.distanceKm,
+            expiresInSec: 30,
+          });
+        }
+      }
+
+      res.json({ booking: formatBookingRow(updated, false), redispatched: !row.is_scheduled });
+      return;
+    }
 
     const result = await pool.query(
       `UPDATE bookings
-       SET status = $2, cancel_reason = $3, updated_at = NOW()
+       SET status = 'CANCELLED_BY_CUSTOMER', cancel_reason = $2, updated_at = NOW()
        WHERE id = $1
          AND status IN ('SCHEDULED', 'SEARCHING', 'DRIVER_ASSIGNED', 'DRIVER_ARRIVED')
-         AND (customer_id = $4 OR driver_id = $4)
+         AND customer_id = $3
        RETURNING id`,
-      [req.params.id, nextStatus, reason, req.user!.userId]
+      [bookingId, reason, req.user!.userId]
     );
     if (result.rows.length === 0) {
       res.status(400).json({ error: 'Booking cannot be cancelled at this stage' });
       return;
     }
 
-    const updated = await getBookingById(req.params.id);
+    const updated = await getBookingById(bookingId);
     getIO().to(`booking:${updated.id}`).emit(SOCKET_EVENTS.BOOKING_UPDATED, formatBookingRow(updated, false));
     res.json({ booking: formatBookingRow(updated, false) });
   } catch (err) {
@@ -850,16 +940,35 @@ router.post('/:id/rate', authenticate, requireRole('CUSTOMER'), async (req, res,
   }
 });
 
-// Trip GPS route breadcrumbs (for Admin / Customer route replay)
+// Trip GPS route breadcrumbs (for Admin / assigned Customer or Driver route replay only)
 router.get('/:id/route', authenticate, async (req, res, next) => {
   try {
+    const bookingId = paramStr(req.params.id);
+    const ownerRes = await pool.query(
+      `SELECT customer_id, driver_id FROM bookings WHERE id = $1 LIMIT 1`,
+      [bookingId]
+    );
+    const booking = ownerRes.rows[0];
+    if (!booking) {
+      res.status(404).json({ error: 'Booking not found' });
+      return;
+    }
+    const isAuthorized =
+      req.user!.role === 'ADMIN' ||
+      booking.customer_id === req.user!.userId ||
+      booking.driver_id === req.user!.userId;
+    if (!isAuthorized) {
+      res.status(403).json({ error: 'Not authorized to view this trip route' });
+      return;
+    }
+
     const resLoc = await pool.query(
       `SELECT ST_Y(location::geometry) AS lat, ST_X(location::geometry) AS lng,
               speed::float, heading::float, recorded_at AS "recordedAt"
        FROM trip_locations
        WHERE booking_id = $1
        ORDER BY recorded_at ASC`,
-      [req.params.id]
+      [bookingId]
     );
     res.json({ points: resLoc.rows });
   } catch (err) {

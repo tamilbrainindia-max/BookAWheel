@@ -19,6 +19,79 @@ interface Breadcrumb {
 
 const breadcrumbBuffer: Breadcrumb[] = [];
 
+export async function checkDriverOnlineEligibility(
+  driverId: string,
+  categoryId?: string
+): Promise<{ ok: true } | { ok: false; status: number; error: string }> {
+  const res = await pool.query(
+    `SELECT u.is_active,
+            dp.kyc_status, dp.billing_model, dp.commission_due::float,
+            dp.credit_limit::float, dp.subscription_expires_at
+     FROM users u
+     JOIN driver_profiles dp ON dp.user_id = u.id
+     WHERE u.id = $1 AND u.role = 'DRIVER'`,
+    [driverId]
+  );
+  const p = res.rows[0];
+  if (!p || !p.is_active) {
+    return { ok: false, status: 403, error: 'Driver account is suspended or inactive.' };
+  }
+  if (p.kyc_status !== 'APPROVED') {
+    return {
+      ok: false,
+      status: 403,
+      error: `Your KYC status is ${p.kyc_status}. Admin approval is required before going online.`,
+    };
+  }
+  if (p.billing_model === 'COMMISSION' && p.commission_due >= p.credit_limit) {
+    return {
+      ok: false,
+      status: 402,
+      error: `Commission due (₹${p.commission_due}) reached your ₹${p.credit_limit} limit. Pay Admin to go online.`,
+    };
+  }
+  if (
+    p.billing_model === 'SUBSCRIPTION' &&
+    (!p.subscription_expires_at || new Date(p.subscription_expires_at).getTime() < Date.now())
+  ) {
+    return {
+      ok: false,
+      status: 402,
+      error: 'Your Subscription Pass expired. Please renew with Admin to go online.',
+    };
+  }
+  if (categoryId) {
+    const vRes = await pool.query(
+      `SELECT id FROM vehicles
+       WHERE driver_id = $1 AND category_id = $2 AND is_active = TRUE AND is_verified = TRUE
+       LIMIT 1`,
+      [driverId, categoryId]
+    );
+    if (vRes.rows.length === 0) {
+      return {
+        ok: false,
+        status: 403,
+        error: 'You do not have an approved, active vehicle registered in this category.',
+      };
+    }
+  }
+  return { ok: true };
+}
+
+export async function isDriverAssignedToActiveBooking(
+  driverId: string,
+  bookingId: string
+): Promise<boolean> {
+  const res = await pool.query(
+    `SELECT id FROM bookings
+     WHERE id = $1 AND driver_id = $2
+       AND status IN ('DRIVER_ASSIGNED', 'DRIVER_ARRIVED', 'IN_PROGRESS', 'PAUSED')
+     LIMIT 1`,
+    [bookingId, driverId]
+  );
+  return res.rows.length > 0;
+}
+
 export async function setDriverOnlineInRedis(
   driverId: string,
   categoryId: string,
@@ -133,7 +206,28 @@ export async function findNearbyDrivers(
     // Fallback to PostGIS if Redis GEO is empty or unavailable
   }
 
-  if (results.length > 0) return results;
+    if (results.length > 0) {
+      // Defense-in-depth: filter out any driver who is suspended, unapproved, or over billing limit
+      const ids = results.map((r) => r.driverId);
+      const eligible = await pool.query(
+        `SELECT dp.user_id
+         FROM driver_profiles dp
+         JOIN users u ON u.id = dp.user_id
+         JOIN vehicles v ON v.driver_id = dp.user_id AND v.category_id = $2 AND v.is_active = TRUE AND v.is_verified = TRUE
+         WHERE dp.user_id = ANY($1::uuid[])
+           AND u.is_active = TRUE
+           AND dp.kyc_status = 'APPROVED'
+           AND dp.is_online = TRUE
+           AND (
+             (dp.billing_model = 'COMMISSION' AND dp.commission_due < dp.credit_limit)
+             OR (dp.billing_model = 'SUBSCRIPTION' AND dp.subscription_expires_at > NOW())
+           )`,
+        [ids, categoryId]
+      );
+      const allowedSet = new Set(eligible.rows.map((r) => r.user_id as string));
+      const filtered = results.filter((r) => allowedSet.has(r.driverId));
+      if (filtered.length > 0) return filtered;
+    }
 
   // PostGIS fallback (ensures approved online drivers in DB are found even after Redis restart)
   const dbRes = await pool.query(
@@ -142,9 +236,14 @@ export async function findNearbyDrivers(
             ST_X(dp.current_location::geometry) AS lng,
             ROUND((ST_Distance(dp.current_location, ST_SetSRID(ST_MakePoint($2, $3), 4326)::geography) / 1000.0)::numeric, 2) AS distance_km
      FROM driver_profiles dp
+     JOIN users u ON u.id = dp.user_id AND u.is_active = TRUE
      JOIN vehicles v ON v.driver_id = dp.user_id AND v.category_id = $1 AND v.is_active = TRUE AND v.is_verified = TRUE
      WHERE dp.kyc_status = 'APPROVED'
        AND dp.is_online = TRUE
+       AND (
+         (dp.billing_model = 'COMMISSION' AND dp.commission_due < dp.credit_limit)
+         OR (dp.billing_model = 'SUBSCRIPTION' AND dp.subscription_expires_at > NOW())
+       )
        AND dp.current_location IS NOT NULL
        AND ST_DWithin(dp.current_location, ST_SetSRID(ST_MakePoint($2, $3), 4326)::geography, $4 * 1000)
      ORDER BY distance_km ASC

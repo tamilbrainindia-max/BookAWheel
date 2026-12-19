@@ -4,6 +4,8 @@ import { DriverLocationPayload, SOCKET_EVENTS } from '@bookawheel/shared';
 import { env } from '../config/env';
 import { verifyToken, AuthPayload } from '../middleware/auth';
 import {
+  checkDriverOnlineEligibility,
+  isDriverAssignedToActiveBooking,
   setDriverOfflineInRedis,
   setDriverOnlineInRedis,
   updateDriverLocation,
@@ -31,7 +33,7 @@ export function initSockets(httpServer: HttpServer): Server {
     },
   });
 
-  io.use((socket: AuthedSocket, next) => {
+  io.use(async (socket: AuthedSocket, next) => {
     const token =
       (socket.handshake.auth?.token as string | undefined) ||
       socket.handshake.headers.authorization?.replace('Bearer ', '');
@@ -39,7 +41,15 @@ export function initSockets(httpServer: HttpServer): Server {
       return next(new Error('Unauthorized: missing token'));
     }
     try {
-      socket.user = verifyToken(token);
+      const payload = verifyToken(token);
+      const userRes = await pool.query(`SELECT is_active, role FROM users WHERE id = $1`, [
+        payload.userId,
+      ]);
+      const row = userRes.rows[0];
+      if (!row || !row.is_active) {
+        return next(new Error('Unauthorized: account suspended or deleted'));
+      }
+      socket.user = { ...payload, role: row.role };
       next();
     } catch {
       next(new Error('Unauthorized: invalid token'));
@@ -57,8 +67,23 @@ export function initSockets(httpServer: HttpServer): Server {
       });
     }
 
-    socket.on(SOCKET_EVENTS.BOOKING_JOIN, (bookingId: string) => {
-      if (bookingId) socket.join(`booking:${bookingId}`);
+    socket.on(SOCKET_EVENTS.BOOKING_JOIN, async (bookingId: string) => {
+      if (!bookingId || typeof bookingId !== 'string') return;
+      try {
+        if (user.role === 'ADMIN') {
+          socket.join(`booking:${bookingId}`);
+          return;
+        }
+        const bRes = await pool.query(
+          `SELECT id FROM bookings WHERE id = $1 AND (customer_id = $2 OR driver_id = $2) LIMIT 1`,
+          [bookingId, user.userId]
+        );
+        if (bRes.rows.length > 0) {
+          socket.join(`booking:${bookingId}`);
+        }
+      } catch {
+        // Ignore malformed UUIDs or DB errors
+      }
     });
 
     socket.on(SOCKET_EVENTS.BOOKING_LEAVE, (bookingId: string) => {
@@ -70,6 +95,11 @@ export function initSockets(httpServer: HttpServer): Server {
         SOCKET_EVENTS.DRIVER_GO_ONLINE,
         async (data: { categoryId: string; lat: number; lng: number }) => {
           try {
+            const elig = await checkDriverOnlineEligibility(user.userId, data?.categoryId);
+            if (!elig.ok) {
+              socket.emit('driver:error', { error: elig.error, status: elig.status });
+              return;
+            }
             await pool.query(
               `UPDATE driver_profiles SET is_online = TRUE, last_seen_at = NOW() WHERE user_id = $1`,
               [user.userId]
@@ -102,21 +132,30 @@ export function initSockets(httpServer: HttpServer): Server {
       });
 
       socket.on(SOCKET_EVENTS.DRIVER_LOCATION_UPDATE, async (data: Omit<DriverLocationPayload, 'driverId'>) => {
-        const payload: DriverLocationPayload = {
-          driverId: user.userId,
-          categoryId: data.categoryId,
-          bookingId: data.bookingId,
-          lat: data.lat,
-          lng: data.lng,
-          heading: data.heading ?? 0,
-          speed: data.speed ?? 0,
-          timestamp: data.timestamp ?? Date.now(),
-        };
-
         try {
+          let verifiedBookingId: string | undefined = undefined;
+          if (data.bookingId) {
+            const ownsBooking = await isDriverAssignedToActiveBooking(user.userId, data.bookingId);
+            if (ownsBooking) verifiedBookingId = data.bookingId;
+          }
+
+          const elig = await checkDriverOnlineEligibility(user.userId);
+          if (!elig.ok && !verifiedBookingId) return;
+
+          const payload: DriverLocationPayload = {
+            driverId: user.userId,
+            categoryId: elig.ok ? data.categoryId : undefined,
+            bookingId: verifiedBookingId,
+            lat: data.lat,
+            lng: data.lng,
+            heading: data.heading ?? 0,
+            speed: data.speed ?? 0,
+            timestamp: data.timestamp ?? Date.now(),
+          };
+
           await updateDriverLocation(payload);
-          if (payload.bookingId) {
-            io.to(`booking:${payload.bookingId}`).emit(
+          if (verifiedBookingId) {
+            io.to(`booking:${verifiedBookingId}`).emit(
               SOCKET_EVENTS.BOOKING_DRIVER_LOCATION,
               payload
             );

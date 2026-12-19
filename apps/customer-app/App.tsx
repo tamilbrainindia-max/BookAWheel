@@ -658,8 +658,10 @@ export default function App() {
 
   const displayedFare = useMemo(() => {
     if (!estimate) return null;
-    const raw = Number(estimate.estimatedFare || 0);
-    return isCabSelected ? Math.round(raw * selectedCabTier.multiplier) : Math.round(raw);
+    if (isCabSelected && estimate.tierFares?.[selectedCabTier.id] !== undefined) {
+      return Number(estimate.tierFares[selectedCabTier.id]);
+    }
+    return Math.round(Number(estimate.estimatedFare || 0));
   }, [estimate, isCabSelected, selectedCabTier]);
 
   function buildScheduledIso(): string {
@@ -695,6 +697,7 @@ export default function App() {
           categoryId: selectedCat.id,
           pickupLat: pickupCoords.lat,
           pickupLng: pickupCoords.lng,
+          ...(isCabSelected ? { cabTier: selectedCabTier.id } : {}),
           ...(isHourlyMode
             ? { estimatedHours: Number(estimatedHours) || 1 }
             : { dropLat: dropCoords!.lat, dropLng: dropCoords!.lng }),
@@ -747,6 +750,7 @@ export default function App() {
                   dropAddress: dropAddress.trim(),
                 }),
             ...(combinedNotes ? { workNotes: combinedNotes } : {}),
+            ...(isCabSelected ? { cabTier: selectedCabTier.id } : {}),
             paymentMethod,
             ...(isPrebookMode
               ? { isScheduled: true, scheduledAt: buildScheduledIso() }
@@ -1338,9 +1342,10 @@ export default function App() {
 
                 {CAB_TIERS.map((tier) => {
                   const active = selectedCabTier.id === tier.id;
-                  const tierEst = estimate
-                    ? Math.round(Number(estimate.estimatedFare) * tier.multiplier)
-                    : null;
+                  const tierEst =
+                    estimate?.tierFares?.[tier.id] !== undefined
+                      ? Number(estimate.tierFares[tier.id])
+                      : null;
                   return (
                     <TouchableOpacity
                       key={tier.id}

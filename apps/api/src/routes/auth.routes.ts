@@ -87,19 +87,6 @@ router.post('/login', async (req, res, next) => {
       return;
     }
 
-    if (user.role === 'DRIVER') {
-      try {
-        getIO().to('admin:fleet').emit('admin:new_driver', {
-          driverId: user.id,
-          name: user.name,
-          phone: user.phone,
-          createdAt: user.created_at,
-        });
-      } catch {
-        // Non-blocking if sockets not initialized
-      }
-    }
-
     const token = signToken({ userId: user.id, role: user.role, phone: user.phone });
     res.json({
       token,
@@ -213,18 +200,9 @@ router.post('/verify-otp', async (req, res, next) => {
       res.status(403).json({ error: 'Account is suspended. Contact support.' });
       return;
     }
-
-    if (user.role === 'DRIVER') {
-      try {
-        getIO().to('admin:fleet').emit('admin:new_driver', {
-          driverId: user.id,
-          name: user.name,
-          phone: user.phone,
-          createdAt: user.created_at,
-        });
-      } catch {
-        // Non-blocking if sockets not initialized
-      }
+    if (user.role === 'ADMIN') {
+      res.status(403).json({ error: 'Admin accounts must sign in using PIN.' });
+      return;
     }
 
     const token = signToken({ userId: user.id, role: user.role, phone: user.phone });
@@ -303,6 +281,12 @@ router.delete('/me', authenticate, async (req, res, next) => {
       );
       await client.query(`UPDATE vehicles SET is_active = FALSE WHERE driver_id = $1`, [userId]);
     });
+
+    try {
+      getIO().in(`user:${userId}`).disconnectSockets(true);
+    } catch {
+      // Non-blocking
+    }
 
     res.json({ ok: true, message: 'Account and personal data deleted successfully.' });
   } catch (err) {

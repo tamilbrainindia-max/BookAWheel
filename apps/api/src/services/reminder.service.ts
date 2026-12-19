@@ -88,12 +88,40 @@ export async function processPrebookingReminders(): Promise<ReminderResult> {
   return { processed: bookingIds.length, bookingIds };
 }
 
+export async function expireStaleSearchingBookings(): Promise<number> {
+  const res = await pool.query(
+    `UPDATE bookings
+     SET status = 'EXPIRED', cancel_reason = 'No driver accepted within 15 minutes', updated_at = NOW()
+     WHERE status = 'SEARCHING'
+       AND is_scheduled = FALSE
+       AND updated_at < NOW() - INTERVAL '15 minutes'
+     RETURNING id`
+  );
+  if (res.rows.length > 0) {
+    try {
+      const io = getIO();
+      for (const row of res.rows) {
+        io.to(`booking:${row.id}`).emit('booking:updated', {
+          id: row.id,
+          status: 'EXPIRED',
+        });
+      }
+    } catch {
+      // Non-blocking
+    }
+  }
+  return res.rows.length;
+}
+
 export function startPrebookingReminderScheduler() {
-  // Check every 60 seconds for pre-bookings starting within 30 minutes
+  // Check every 60 seconds for pre-bookings starting within 30 minutes & stale SEARCHING bookings
   setInterval(() => {
     void processPrebookingReminders().catch((err) => {
       console.error('[PreBooking Reminder] Job error:', err);
     });
+    void expireStaleSearchingBookings().catch((err) => {
+      console.error('[Booking Expiry] Job error:', err);
+    });
   }, 60_000);
-  console.log('[PreBooking Reminder] Scheduler started (60s interval, 30m lead time)');
+  console.log('[PreBooking Reminder] Scheduler started (60s interval, 30m lead time + 15m expiry)');
 }

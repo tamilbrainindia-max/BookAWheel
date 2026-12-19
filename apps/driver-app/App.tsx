@@ -431,7 +431,21 @@ export default function App() {
     });
 
     socket.on('booking:updated', (updated: any) => {
-      setActiveBooking((prev: any) => (prev && prev.id === updated.id ? updated : prev));
+      if (
+        updated?.status &&
+        ['CANCELLED_BY_CUSTOMER', 'CANCELLED_BY_DRIVER', 'EXPIRED', 'COMPLETED', 'PAID'].includes(
+          updated.status
+        )
+      ) {
+        setTrackingContext({ bookingId: undefined });
+      }
+      setActiveBooking((prev: any) => {
+        if (!prev || prev.id !== updated.id) return prev;
+        if (['CANCELLED_BY_CUSTOMER', 'CANCELLED_BY_DRIVER', 'EXPIRED'].includes(updated.status)) {
+          return null;
+        }
+        return updated;
+      });
     });
 
     return () => {
@@ -485,6 +499,12 @@ export default function App() {
           .then((rev) => setGpsAddress(rev.address || ''))
           .catch(() => null);
 
+        // Enforce KYC, credit limit, and subscription status on server FIRST before going online
+        await apiRequest('/api/v1/drivers/status', token, {
+          method: 'POST',
+          body: JSON.stringify({ isOnline: true, categoryId: vehicle.category_id, lat, lng }),
+        });
+
         setTrackingContext({
           token,
           categoryId: vehicle.category_id,
@@ -504,10 +524,6 @@ export default function App() {
           categoryId: vehicle.category_id,
           lat,
           lng,
-        });
-        await apiRequest('/api/v1/drivers/status', token, {
-          method: 'POST',
-          body: JSON.stringify({ isOnline: true, categoryId: vehicle.category_id, lat, lng }),
         });
       } else {
         await stopDriverGpsTracking();

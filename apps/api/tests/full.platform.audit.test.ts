@@ -5,6 +5,7 @@ import path from 'node:path';
 
 const WEB_URL = process.env.TEST_WEB_URL || 'https://bookawheel.com';
 const API_URL = process.env.TEST_API_URL || 'https://api.bookawheel.com';
+const DEMO_PIN = process.env.TEST_DEMO_PIN || '';
 
 async function jsonReq<T>(
   url: string,
@@ -77,12 +78,22 @@ describe('2. Authentication, RBAC & Input Validation Security', () => {
     assert.equal(badPayload.status, 400);
   });
 
+  it('rejects default README PIN 1234 on live Admin & Demo accounts (401)', async () => {
+    for (const phone of ['9999999999', '9000000001', '9000000002', '9000000003']) {
+      const res = await jsonReq(`${API_URL}/api/v1/auth/login`, {
+        method: 'POST',
+        body: JSON.stringify({ phone, pin: '1234' }),
+      });
+      assert.equal(res.status, 401, `Default PIN 1234 must be rejected on live account ${phone}`);
+    }
+  });
+
   it('prevents privilege escalation: CUSTOMER cannot access ADMIN or DRIVER-only routes (403)', async () => {
     const login = await jsonReq<{ token: string; user: { role: string } }>(
       `${API_URL}/api/v1/auth/login`,
       {
         method: 'POST',
-        body: JSON.stringify({ phone: '9000000001', pin: '1234' }),
+        body: JSON.stringify({ phone: '9000000001', pin: DEMO_PIN }),
       }
     );
     assert.equal(login.status, 200);
@@ -133,11 +144,11 @@ describe('4. End-to-End Booking, Cab Tier, Pre-Booking & OTP Isolation', () => {
   it('creates an instant Cab booking with seat-tier notes, generates 4-digit OTP, hides OTP from driver, and cancels cleanly', async () => {
     const custLogin = await jsonReq<{ token: string }>(`${API_URL}/api/v1/auth/login`, {
       method: 'POST',
-      body: JSON.stringify({ phone: '9000000001', pin: '1234' }),
+      body: JSON.stringify({ phone: '9000000001', pin: DEMO_PIN }),
     });
     const drvLogin = await jsonReq<{ token: string }>(`${API_URL}/api/v1/auth/login`, {
       method: 'POST',
-      body: JSON.stringify({ phone: '9000000002', pin: '1234' }),
+      body: JSON.stringify({ phone: '9000000002', pin: DEMO_PIN }),
     });
     const cats = await jsonReq<{ categories: Array<{ id: string; slug: string }> }>(
       `${API_URL}/api/v1/categories`
@@ -208,11 +219,11 @@ describe('4. End-to-End Booking, Cab Tier, Pre-Booking & OTP Isolation', () => {
   it('enforces 5-hour admin-first window on Scheduled Pre-Bookings and cleans up', async () => {
     const custLogin = await jsonReq<{ token: string }>(`${API_URL}/api/v1/auth/login`, {
       method: 'POST',
-      body: JSON.stringify({ phone: '9000000001', pin: '1234' }),
+      body: JSON.stringify({ phone: '9000000001', pin: DEMO_PIN }),
     });
     const drvLogin = await jsonReq<{ token: string }>(`${API_URL}/api/v1/auth/login`, {
       method: 'POST',
-      body: JSON.stringify({ phone: '9000000003', pin: '1234' }),
+      body: JSON.stringify({ phone: '9000000003', pin: DEMO_PIN }),
     });
     const cats = await jsonReq<{ categories: Array<{ id: string; slug: string }> }>(
       `${API_URL}/api/v1/categories`
@@ -306,7 +317,7 @@ describe('6. Acting Driver Category, Fare Estimate & Booking Flow', () => {
   it('exposes Acting Driver category under PASSENGER (HOURLY_SITE) and estimates/creates/cancels cleanly', async () => {
     const custLogin = await jsonReq<{ token: string }>(`${API_URL}/api/v1/auth/login`, {
       method: 'POST',
-      body: JSON.stringify({ phone: '9000000001', pin: '1234' }),
+      body: JSON.stringify({ phone: '9000000001', pin: DEMO_PIN }),
     });
     assert.equal(custLogin.status, 200);
 
@@ -370,7 +381,7 @@ describe('7. S3 KYC Upload Security, Mandatory Selfie & Acting Driver KYC Valida
 
     const custLogin = await jsonReq<{ token: string }>(`${API_URL}/api/v1/auth/login`, {
       method: 'POST',
-      body: JSON.stringify({ phone: '9000000001', pin: '1234' }),
+      body: JSON.stringify({ phone: '9000000001', pin: DEMO_PIN }),
     });
     const custAttempt = await fetch(`${API_URL}/api/v1/drivers/upload-doc?docType=selfie`, {
       method: 'POST',
@@ -382,7 +393,7 @@ describe('7. S3 KYC Upload Security, Mandatory Selfie & Acting Driver KYC Valida
   it('rejects non-image/script MIME types on KYC upload and keeps S3 bucket 100% private', async () => {
     const drvLogin = await jsonReq<{ token: string }>(`${API_URL}/api/v1/auth/login`, {
       method: 'POST',
-      body: JSON.stringify({ phone: '9000000002', pin: '1234' }),
+      body: JSON.stringify({ phone: '9000000002', pin: DEMO_PIN }),
     });
     assert.equal(drvLogin.status, 200);
 
@@ -427,7 +438,7 @@ describe('7. S3 KYC Upload Security, Mandatory Selfie & Acting Driver KYC Valida
   it('enforces mandatory Selfie & License on KYC submission and RC Book for vehicle drivers', async () => {
     const drvLogin = await jsonReq<{ token: string }>(`${API_URL}/api/v1/auth/login`, {
       method: 'POST',
-      body: JSON.stringify({ phone: '9000000002', pin: '1234' }),
+      body: JSON.stringify({ phone: '9000000002', pin: DEMO_PIN }),
     });
 
     // Missing selfieUrl & licenseDocUrl -> 400
@@ -466,7 +477,7 @@ describe('8. Admin Driver View/Edit RBAC, Presigned S3 & Post-Ride Rating Securi
 
     const custLogin = await jsonReq<{ token: string }>(`${API_URL}/api/v1/auth/login`, {
       method: 'POST',
-      body: JSON.stringify({ phone: '9000000001', pin: '1234' }),
+      body: JSON.stringify({ phone: '9000000001', pin: DEMO_PIN }),
     });
     const custGet = await jsonReq(`${API_URL}/api/v1/admin/drivers/${fakeId}`, {
       headers: { Authorization: `Bearer ${custLogin.body.token}` },
@@ -475,7 +486,7 @@ describe('8. Admin Driver View/Edit RBAC, Presigned S3 & Post-Ride Rating Securi
 
     const drvLogin = await jsonReq<{ token: string }>(`${API_URL}/api/v1/auth/login`, {
       method: 'POST',
-      body: JSON.stringify({ phone: '9000000002', pin: '1234' }),
+      body: JSON.stringify({ phone: '9000000002', pin: DEMO_PIN }),
     });
     const drvPatch = await jsonReq(`${API_URL}/api/v1/admin/drivers/${fakeId}`, {
       method: 'PATCH',
@@ -521,11 +532,11 @@ describe('8. Admin Driver View/Edit RBAC, Presigned S3 & Post-Ride Rating Securi
   it('enforces post-ride rating RBAC (driver cannot rate) and score bounds (1-5)', async () => {
     const custLogin = await jsonReq<{ token: string }>(`${API_URL}/api/v1/auth/login`, {
       method: 'POST',
-      body: JSON.stringify({ phone: '9000000001', pin: '1234' }),
+      body: JSON.stringify({ phone: '9000000001', pin: DEMO_PIN }),
     });
     const drvLogin = await jsonReq<{ token: string }>(`${API_URL}/api/v1/auth/login`, {
       method: 'POST',
-      body: JSON.stringify({ phone: '9000000002', pin: '1234' }),
+      body: JSON.stringify({ phone: '9000000002', pin: DEMO_PIN }),
     });
     const fakeBookingId = '00000000-0000-0000-0000-000000000001';
 
@@ -586,5 +597,247 @@ describe('9. CloudFront CDN, Custom Domain SSL, Private S3 OAC & Deploy Invalida
     assert.ok(ps.includes('E1FZU13FYZ65S9'), 'Local deploy script must target CloudFront E1FZU13FYZ65S9');
     assert.ok(ps.includes('cloudfront create-invalidation'), 'Local deploy script must run CloudFront invalidation');
     assert.ok(!/AKIA[0-9A-Z]{16}/.test(ps), 'Local deploy script must never contain hardcoded AWS keys');
+  });
+});
+
+describe('10. Security Hardening: IDOR, Vehicle Takeover, OTP & Cab Tier Pricing', () => {
+  it('blocks /api/v1/auth/request-otp in production when WhatsApp credentials are unconfigured (503) and never leaks devOtp', async () => {
+    const res = await jsonReq<{ ok?: boolean; devOtp?: string; error?: string }>(
+      `${API_URL}/api/v1/auth/request-otp`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ phone: '9000000001' }),
+      }
+    );
+    assert.equal(res.body.devOtp, undefined, 'Live production server must NEVER return devOtp');
+    assert.ok(
+      res.status === 503 || res.status === 429,
+      `Expected 503 (disabled until WhatsApp configured) or 429, got ${res.status}`
+    );
+  });
+
+  it('prevents IDOR on GET /api/v1/bookings/:id/route and spoofing on POST /api/v1/drivers/location', async () => {
+    const custLogin = await jsonReq<{ token: string }>(`${API_URL}/api/v1/auth/login`, {
+      method: 'POST',
+      body: JSON.stringify({ phone: '9000000001', pin: DEMO_PIN }),
+    });
+    const drvLogin = await jsonReq<{ token: string }>(`${API_URL}/api/v1/auth/login`, {
+      method: 'POST',
+      body: JSON.stringify({ phone: '9000000002', pin: DEMO_PIN }),
+    });
+    const cats = await jsonReq<{ categories: Array<{ id: string; slug: string }> }>(
+      `${API_URL}/api/v1/categories`
+    );
+    const carCat = cats.body.categories.find((c) => c.slug === 'car')!;
+
+    // Create a booking owned by customer 9000000001 (unassigned to driver 9000000002)
+    const created = await jsonReq<{ booking: { id: string } }>(`${API_URL}/api/v1/bookings`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${custLogin.body.token}` },
+      body: JSON.stringify({
+        categoryId: carCat.id,
+        pickupLat: 8.4426,
+        pickupLng: 77.5677,
+        pickupAddress: 'Eruvadi Main Rd (IDOR Security Test)',
+        dropLat: 8.3869,
+        dropLng: 77.6147,
+        dropAddress: 'Vallioor Bus Stand',
+        cabTier: 'suv',
+      }),
+    });
+    assert.equal(created.status, 201);
+    const bookingId = created.body.booking.id;
+
+    // Unassigned driver MUST be blocked (403) from reading GPS route history
+    const routeAttempt = await jsonReq(`${API_URL}/api/v1/bookings/${bookingId}/route`, {
+      headers: { Authorization: `Bearer ${drvLogin.body.token}` },
+    });
+    assert.equal(routeAttempt.status, 403, 'Unassigned driver must be denied trip GPS route history');
+
+    // Unassigned driver sending a stale/spoofed bookingId keeps driver online (200)
+    // but server MUST drop the invalid bookingId (bookingTracked: false) and never track that trip
+    const spoofAttempt = await jsonReq<{ ok?: boolean; bookingTracked?: boolean }>(
+      `${API_URL}/api/v1/drivers/location`,
+      {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${drvLogin.body.token}` },
+        body: JSON.stringify({
+          lat: 8.44,
+          lng: 77.56,
+          bookingId,
+        }),
+      }
+    );
+    assert.equal(spoofAttempt.status, 200);
+    assert.equal(
+      spoofAttempt.body.bookingTracked,
+      false,
+      'Unassigned/stale bookingId must be dropped so driver never injects GPS into another trip'
+    );
+
+    // Unassigned open-booking feed must mask customerPhone
+    const drvOpen = await jsonReq<{ bookings: Array<{ customerPhone?: string | null }> }>(
+      `${API_URL}/api/v1/bookings/open/available`,
+      { headers: { Authorization: `Bearer ${drvLogin.body.token}` } }
+    );
+    assert.equal(drvOpen.status, 200);
+    for (const b of drvOpen.body.bookings) {
+      assert.equal(b.customerPhone, null, 'Unassigned booking offers must not expose customerPhone');
+    }
+
+    await jsonReq(`${API_URL}/api/v1/bookings/${bookingId}/cancel`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${custLogin.body.token}` },
+      body: JSON.stringify({ reason: 'IDOR test cleanup' }),
+    });
+  });
+
+  it('applies consistent server-side Cab seat-tier pricing (mini 1.0x < sedan 1.15x < suv 1.45x)', async () => {
+    const cats = await jsonReq<{ categories: Array<{ id: string; slug: string }> }>(
+      `${API_URL}/api/v1/categories`
+    );
+    const carCat = cats.body.categories.find((c) => c.slug === 'car')!;
+    const baseBody = {
+      categoryId: carCat.id,
+      pickupLat: 8.4426,
+      pickupLng: 77.5677,
+      dropLat: 8.3869,
+      dropLng: 77.6147,
+    };
+
+    const mini = await jsonReq<{
+      estimatedFare: number;
+      fareMultiplier?: number;
+      tierFares?: { mini: number; sedan: number; suv: number };
+    }>(`${API_URL}/api/v1/categories/estimate`, {
+      method: 'POST',
+      body: JSON.stringify({ ...baseBody, cabTier: 'mini' }),
+    });
+    const sedan = await jsonReq<{ estimatedFare: number; fareMultiplier?: number }>(
+      `${API_URL}/api/v1/categories/estimate`,
+      { method: 'POST', body: JSON.stringify({ ...baseBody, cabTier: 'sedan' }) }
+    );
+    const suv = await jsonReq<{ estimatedFare: number; fareMultiplier?: number }>(
+      `${API_URL}/api/v1/categories/estimate`,
+      { method: 'POST', body: JSON.stringify({ ...baseBody, cabTier: 'suv' }) }
+    );
+
+    assert.equal(mini.status, 200);
+    assert.equal(sedan.status, 200);
+    assert.equal(suv.status, 200);
+    assert.equal(mini.body.fareMultiplier, 1);
+    assert.equal(sedan.body.fareMultiplier, 1.15);
+    assert.equal(suv.body.fareMultiplier, 1.45);
+    assert.equal(mini.body.tierFares?.mini, mini.body.estimatedFare, 'tierFares.mini must match server exactly');
+    assert.equal(mini.body.tierFares?.sedan, sedan.body.estimatedFare, 'tierFares.sedan must match server exactly');
+    assert.equal(mini.body.tierFares?.suv, suv.body.estimatedFare, 'tierFares.suv must match server exactly');
+    assert.ok(sedan.body.estimatedFare > mini.body.estimatedFare, 'Sedan fare must exceed Mini fare');
+    assert.ok(suv.body.estimatedFare > sedan.body.estimatedFare, 'SUV fare must exceed Sedan fare');
+
+    // Verify created SUV booking estimatedFare matches estimate.tierFares.suv to the exact rupee (₹0 drift)
+    const custLogin = await jsonReq<{ token: string }>(`${API_URL}/api/v1/auth/login`, {
+      method: 'POST',
+      body: JSON.stringify({ phone: '9000000001', pin: DEMO_PIN }),
+    });
+    const suvBooking = await jsonReq<{ booking: { id: string; estimatedFare: number } }>(
+      `${API_URL}/api/v1/bookings`,
+      {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${custLogin.body.token}` },
+        body: JSON.stringify({
+          ...baseBody,
+          pickupAddress: 'Eruvadi (SUV Fare Parity Test)',
+          dropAddress: 'Vallioor Bus Stand',
+          cabTier: 'suv',
+        }),
+      }
+    );
+    assert.equal(suvBooking.status, 201);
+    assert.equal(
+      suvBooking.body.booking.estimatedFare,
+      mini.body.tierFares?.suv,
+      'Created SUV booking fare must match estimate.tierFares.suv to the exact rupee'
+    );
+    await jsonReq(`${API_URL}/api/v1/bookings/${suvBooking.body.booking.id}/cancel`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${custLogin.body.token}` },
+      body: JSON.stringify({ reason: 'SUV fare parity test cleanup' }),
+    });
+  });
+
+  it('prevents vehicle registration takeover by another driver (409 Conflict)', async () => {
+    const drv2 = await jsonReq<{ token: string; user: { id: string } }>(`${API_URL}/api/v1/auth/login`, {
+      method: 'POST',
+      body: JSON.stringify({ phone: '9000000003', pin: DEMO_PIN }),
+    });
+    const drv2Id = drv2.body.user.id;
+    const cats = await jsonReq<{ categories: Array<{ id: string; slug: string }> }>(
+      `${API_URL}/api/v1/categories`
+    );
+    const autoCat = cats.body.categories.find((c) => c.slug === 'auto')!;
+
+    // Driver 2 (9000000003) attempts to claim Driver 1's (9000000002) reg number TN-01-AB-1234
+    const takeover = await jsonReq(`${API_URL}/api/v1/drivers/kyc`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${drv2.body.token}` },
+      body: JSON.stringify({
+        isActingDriver: false,
+        licenseNo: 'TN09-2023-JCB88',
+        selfieUrl: `s3://bookawheel-kyc-038740786516/drivers/${drv2Id}/selfie.png`,
+        licenseDocUrl: `s3://bookawheel-kyc-038740786516/drivers/${drv2Id}/license.png`,
+        rcDocUrl: `s3://bookawheel-kyc-038740786516/drivers/${drv2Id}/rc.png`,
+        categoryId: autoCat.id,
+        regNumber: 'TN-01-AB-1234',
+        model: 'Hijacked Auto',
+      }),
+    });
+    assert.equal(takeover.status, 409, 'Claiming another driver vehicle reg_number must return 409 Conflict');
+  });
+
+  it('rejects external URLs, cross-driver S3 keys, and path traversal on POST /api/v1/drivers/kyc (400)', async () => {
+    const drv = await jsonReq<{ token: string; user: { id: string } }>(`${API_URL}/api/v1/auth/login`, {
+      method: 'POST',
+      body: JSON.stringify({ phone: '9000000002', pin: DEMO_PIN }),
+    });
+    const drvId = drv.body.user.id;
+
+    // 1. External https://evil.com link must be rejected (400)
+    const evilUrl = await jsonReq(`${API_URL}/api/v1/drivers/kyc`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${drv.body.token}` },
+      body: JSON.stringify({
+        isActingDriver: true,
+        licenseNo: 'TN01-2024-AUTO01',
+        selfieUrl: 'https://evil.com/x.jpg',
+        licenseDocUrl: `s3://bookawheel-kyc-038740786516/drivers/${drvId}/license.png`,
+      }),
+    });
+    assert.equal(evilUrl.status, 400, 'External https URL must be rejected with 400');
+
+    // 2. Cross-driver S3 folder must be rejected (400)
+    const otherDriverUrl = await jsonReq(`${API_URL}/api/v1/drivers/kyc`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${drv.body.token}` },
+      body: JSON.stringify({
+        isActingDriver: true,
+        licenseNo: 'TN01-2024-AUTO01',
+        selfieUrl: 's3://bookawheel-kyc-038740786516/drivers/00000000-0000-0000-0000-000000000001/selfie.png',
+        licenseDocUrl: `s3://bookawheel-kyc-038740786516/drivers/${drvId}/license.png`,
+      }),
+    });
+    assert.equal(otherDriverUrl.status, 400, 'Cross-driver S3 folder must be rejected with 400');
+
+    // 3. Path traversal (..) must be rejected (400)
+    const traversalUrl = await jsonReq(`${API_URL}/api/v1/drivers/kyc`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${drv.body.token}` },
+      body: JSON.stringify({
+        isActingDriver: true,
+        licenseNo: 'TN01-2024-AUTO01',
+        selfieUrl: `s3://bookawheel-kyc-038740786516/drivers/${drvId}/../other/selfie.png`,
+        licenseDocUrl: `s3://bookawheel-kyc-038740786516/drivers/${drvId}/license.png`,
+      }),
+    });
+    assert.equal(traversalUrl.status, 400, 'Path traversal in S3 key must be rejected with 400');
   });
 });
