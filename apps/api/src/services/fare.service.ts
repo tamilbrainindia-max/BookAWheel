@@ -66,6 +66,31 @@ export function calculateEstimatedFare(
   return { totalFare, commissionAmount, driverEarning };
 }
 
+/** Waiting/traffic time a rider can be charged for beyond the estimate on a point-to-point ride. */
+export const MAX_EXTRA_BILLED_MINUTES = 60;
+
+/**
+ * Stops a trip the driver forgot to close from running up the fare: the final fare can exceed the
+ * estimate by at most MAX_EXTRA_BILLED_MINUTES of per-minute charges. Admin can still set a higher
+ * fare with Force Close. Hourly and package jobs are billed on hours worked, so they are unchanged.
+ */
+export function limitOvertimeFare(
+  cat: CategoryPricing,
+  fare: FareBreakdown,
+  estimatedFare: number | string | null | undefined,
+  fareMultiplier = 1.0
+): FareBreakdown {
+  const estimate = Number(estimatedFare ?? 0);
+  if (cat.booking_mode !== 'POINT_TO_POINT' || !(estimate > 0)) return fare;
+
+  const extra = MAX_EXTRA_BILLED_MINUTES * Number(cat.per_min_rate) * Math.max(1.0, fareMultiplier);
+  const maxFare = Math.round(estimate + extra);
+  if (fare.totalFare <= maxFare) return fare;
+
+  const commissionAmount = Math.round((maxFare * Number(cat.commission_pct)) / 100);
+  return { totalFare: maxFare, commissionAmount, driverEarning: maxFare - commissionAmount };
+}
+
 /**
  * Computes exact billable work minutes for HOURLY_SITE (JCB/Tractor) from work logs,
  * excluding paused intervals.

@@ -1,6 +1,6 @@
 import { pool } from '../config/db';
 import { getIO } from '../sockets';
-import { sendPushNotification } from './push.service';
+import { sendPushNotification, sendPushToUser } from './push.service';
 import { deleteKycObjectFromS3 } from './s3.service';
 
 export interface ReminderResult {
@@ -110,8 +110,17 @@ export async function expireStaleSearchingBookings(): Promise<number> {
          AND scheduled_at IS NOT NULL
          AND scheduled_at < NOW() - INTERVAL '30 minutes'
        )
-     RETURNING id`
+     RETURNING id, customer_id, is_scheduled`
   );
+  for (const row of res.rows) {
+    void sendPushToUser(row.customer_id, {
+      title: '⌛ Booking Expired',
+      body: row.is_scheduled
+        ? 'No driver was available for your pre-booking. Please book again or contact support.'
+        : 'No driver accepted your booking in time. Please try again.',
+      data: { bookingId: row.id, type: 'BOOKING_EXPIRED' },
+    });
+  }
   if (res.rows.length > 0) {
     try {
       const io = getIO();

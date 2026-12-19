@@ -1,10 +1,33 @@
 import { DriverLocationPayload } from '@bookawheel/shared';
 import { pool } from '../config/db';
 import { redis } from '../config/redis';
+import { getIO } from '../sockets';
 
 const DRIVER_HEARTBEAT_TTL_SEC = 45;
 const DRIVER_META_PREFIX = 'driver:meta:';
 const GEO_KEY_PREFIX = 'drivers:geo:';
+
+// A driver counts as reachable if their phone reported within this window or their app is connected now
+const DRIVER_STALE_AFTER_MIN = 15;
+const MAX_DISPATCH_DRIVERS = 20;
+
+// Same definition of "busy" as POST /bookings/:id/accept
+const DRIVER_NOT_BUSY_SQL = `NOT EXISTS (
+  SELECT 1 FROM bookings ab
+  WHERE ab.driver_id = dp.user_id
+    AND (
+      ab.status IN ('DRIVER_ARRIVED', 'IN_PROGRESS', 'PAUSED')
+      OR (ab.is_scheduled = FALSE AND ab.status = 'DRIVER_ASSIGNED')
+    )
+)`;
+
+function hasLiveAppConnection(driverId: string): boolean {
+  try {
+    return getIO().sockets.adapter.rooms.has(`user:${driverId}`);
+  } catch {
+    return false;
+  }
+}
 
 // In-memory breadcrumb buffer flushed to PostgreSQL periodically
 interface Breadcrumb {
@@ -206,8 +229,9 @@ export async function findNearbyDrivers(
     // Fallback to PostGIS if Redis GEO is empty or unavailable
   }
 
+    let live: typeof results = [];
     if (results.length > 0) {
-      // Defense-in-depth: filter out any driver who is suspended, unapproved, or over billing limit
+      // Defense-in-depth: filter out any driver who is busy, suspended, unapproved, or over billing limit
       const ids = results.map((r) => r.driverId);
       const eligible = await pool.query(
         `SELECT dp.user_id
@@ -218,6 +242,7 @@ export async function findNearbyDrivers(
            AND u.is_active = TRUE
            AND dp.kyc_status = 'APPROVED'
            AND dp.is_online = TRUE
+           AND ${DRIVER_NOT_BUSY_SQL}
            AND (
              (dp.billing_model = 'COMMISSION' AND dp.commission_due < dp.credit_limit)
              OR (dp.billing_model = 'SUBSCRIPTION' AND dp.subscription_expires_at > NOW())
@@ -225,13 +250,14 @@ export async function findNearbyDrivers(
         [ids, categoryId]
       );
       const allowedSet = new Set(eligible.rows.map((r) => r.user_id as string));
-      const filtered = results.filter((r) => allowedSet.has(r.driverId));
-      if (filtered.length > 0) return filtered;
+      live = results.filter((r) => allowedSet.has(r.driverId));
     }
 
-  // PostGIS fallback (ensures approved online drivers in DB are found even after Redis restart)
+  // PostGIS adds online drivers missing from Redis (parked, or after a Redis restart)
   const dbRes = await pool.query(
     `SELECT dp.user_id AS driver_id,
+            (dp.last_seen_at IS NOT NULL
+              AND dp.last_seen_at > NOW() - make_interval(mins => $5)) AS recently_seen,
             ST_Y(dp.current_location::geometry) AS lat,
             ST_X(dp.current_location::geometry) AS lng,
             ROUND((ST_Distance(dp.current_location, ST_SetSRID(ST_MakePoint($2, $3), 4326)::geography) / 1000.0)::numeric, 2) AS distance_km
@@ -240,6 +266,7 @@ export async function findNearbyDrivers(
      JOIN vehicles v ON v.driver_id = dp.user_id AND v.category_id = $1 AND v.is_active = TRUE AND v.is_verified = TRUE
      WHERE dp.kyc_status = 'APPROVED'
        AND dp.is_online = TRUE
+       AND ${DRIVER_NOT_BUSY_SQL}
        AND (
          (dp.billing_model = 'COMMISSION' AND dp.commission_due < dp.credit_limit)
          OR (dp.billing_model = 'SUBSCRIPTION' AND dp.subscription_expires_at > NOW())
@@ -247,16 +274,24 @@ export async function findNearbyDrivers(
        AND dp.current_location IS NOT NULL
        AND ST_DWithin(dp.current_location, ST_SetSRID(ST_MakePoint($2, $3), 4326)::geography, $4 * 1000)
      ORDER BY distance_km ASC
-     LIMIT 20`,
-    [categoryId, lng, lat, radiusKm]
+     LIMIT 200`,
+    [categoryId, lng, lat, radiusKm, DRIVER_STALE_AFTER_MIN]
   );
 
-  return dbRes.rows.map((r) => ({
-    driverId: r.driver_id,
-    distanceKm: Number(r.distance_km),
-    lat: Number(r.lat),
-    lng: Number(r.lng),
-  }));
+  const liveIds = new Set(live.map((r) => r.driverId));
+  const reachable = dbRes.rows
+    .filter((r) => !liveIds.has(r.driver_id))
+    .filter((r) => r.recently_seen || hasLiveAppConnection(r.driver_id))
+    .map((r) => ({
+      driverId: r.driver_id as string,
+      distanceKm: Number(r.distance_km),
+      lat: Number(r.lat),
+      lng: Number(r.lng),
+    }));
+
+  return [...live, ...reachable]
+    .sort((a, b) => a.distanceKm - b.distanceKm)
+    .slice(0, MAX_DISPATCH_DRIVERS);
 }
 
 export async function flushTripBreadcrumbs() {

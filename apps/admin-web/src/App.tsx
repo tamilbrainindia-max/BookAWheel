@@ -73,7 +73,24 @@ export function App() {
   const [approvalChoice, setApprovalChoice] = useState<
     Record<string, { billingModel: 'COMMISSION' | 'SUBSCRIPTION'; creditLimit: string; days: string }>
   >({});
-  const [statusMsg, setStatusMsg] = useState('');
+  const [statusMsg, setStatusText] = useState('');
+  const [errorMsg, setErrorMsg] = useState('');
+
+  function setStatusMsg(text: string) {
+    setErrorMsg('');
+    setStatusText(text);
+  }
+
+  function showError(err: unknown) {
+    setStatusText('');
+    setErrorMsg((err as Error)?.message || 'Something went wrong. Please try again.');
+  }
+
+  /** Runs an admin action and shows the reason on screen if it fails. */
+  function runAction(action: () => Promise<void>) {
+    setErrorMsg('');
+    action().catch(showError);
+  }
   const [driverModalOpen, setDriverModalOpen] = useState(false);
   const [driverModalLoading, setDriverModalLoading] = useState(false);
   const [driverModalSaving, setDriverModalSaving] = useState(false);
@@ -128,7 +145,7 @@ export function App() {
         }
       }
     } catch (err) {
-      setStatusMsg((err as Error).message);
+      showError(err);
     }
   }
 
@@ -257,7 +274,7 @@ export function App() {
         categoryId: res.driver.categoryId || '',
       });
     } catch (err) {
-      setStatusMsg((err as Error).message);
+      showError(err);
       setDriverModalOpen(false);
     } finally {
       setDriverModalLoading(false);
@@ -289,7 +306,7 @@ export function App() {
       setStatusMsg(`Updated driver ${driverEditForm.name}`);
       await Promise.all([loadAll(), openDriverDetail(selectedDriverDetail.id)]);
     } catch (err) {
-      setStatusMsg((err as Error).message);
+      showError(err);
     } finally {
       setDriverModalSaving(false);
     }
@@ -530,6 +547,21 @@ export function App() {
   return (
     <div className="flex min-h-screen bg-slate-950 text-slate-100">
       {/* Floating Real-Time New Driver / KYC Toast Banner */}
+      {errorMsg && (
+        <div
+          role="alert"
+          className="fixed bottom-5 left-1/2 z-[60] flex w-[calc(100%-2.5rem)] max-w-md -translate-x-1/2 items-start gap-3 rounded-xl border border-rose-500 bg-slate-900 p-4 shadow-2xl"
+        >
+          <p className="flex-1 text-sm text-rose-200">{errorMsg}</p>
+          <button
+            onClick={() => setErrorMsg('')}
+            className="text-xs font-semibold text-slate-300 hover:text-white"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+
       {liveToast && (
         <div className="fixed right-5 top-5 z-50 max-w-sm rounded-2xl border border-amber-500 bg-slate-900 p-4 shadow-2xl shadow-amber-500/20">
           <div className="flex items-start justify-between gap-3">
@@ -736,7 +768,7 @@ export function App() {
               </span>
             )}
             <button
-              onClick={() => void adminResetUserPin()}
+              onClick={() => runAction(() => adminResetUserPin())}
               className="rounded-lg border border-amber-500/50 bg-amber-500/10 px-3 py-1.5 text-xs font-semibold text-amber-300 hover:bg-amber-500/20"
             >
               Reset User PIN
@@ -866,7 +898,7 @@ export function App() {
                               ))}
                           </select>
                           <button
-                            onClick={() => void assignDriverToPrebooking(pb.id)}
+                            onClick={() => runAction(() => assignDriverToPrebooking(pb.id))}
                             className="rounded bg-sky-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-sky-500"
                           >
                             Assign
@@ -996,13 +1028,13 @@ export function App() {
                           View / Edit &amp; History
                         </button>
                         <button
-                          onClick={() => void updateKyc(d, 'APPROVED')}
+                          onClick={() => runAction(() => updateKyc(d, 'APPROVED'))}
                           className="flex items-center gap-1 rounded bg-emerald-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-emerald-500"
                         >
                           <CheckCircle2 className="h-3.5 w-3.5" /> Approve
                         </button>
                         <button
-                          onClick={() => void updateKyc(d, 'REJECTED')}
+                          onClick={() => runAction(() => updateKyc(d, 'REJECTED'))}
                           className="flex items-center gap-1 rounded bg-rose-600/80 px-2.5 py-1 text-xs font-medium text-white hover:bg-rose-500"
                         >
                           <XCircle className="h-3.5 w-3.5" /> Reject
@@ -1097,7 +1129,7 @@ export function App() {
                         <td className="flex flex-wrap gap-2 p-3">
                           {d.billingModel === 'COMMISSION' ? (
                             <button
-                              onClick={() => void collectCommission(d)}
+                              onClick={() => runAction(() => collectCommission(d))}
                               className="rounded bg-emerald-600 px-3 py-1 text-xs font-semibold text-white hover:bg-emerald-500"
                             >
                               Collect Commission ₹
@@ -1105,13 +1137,13 @@ export function App() {
                           ) : (
                             <>
                               <button
-                                onClick={() => void renewSubscription(d, 7, 149)}
+                                onClick={() => runAction(() => renewSubscription(d, 7, 149))}
                                 className="rounded bg-sky-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-sky-500"
                               >
                                 +7d Pass (₹149)
                               </button>
                               <button
-                                onClick={() => void renewSubscription(d, 30, 499)}
+                                onClick={() => runAction(() => renewSubscription(d, 30, 499))}
                                 className="rounded bg-emerald-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-emerald-500"
                               >
                                 +30d Pass (₹499)
@@ -1194,7 +1226,7 @@ export function App() {
                           b.status
                         ) && (
                           <button
-                            onClick={() => void adminResetOtp(b.id)}
+                            onClick={() => runAction(() => adminResetOtp(b.id))}
                             className="rounded bg-amber-600/80 px-2 py-1 text-[11px] font-semibold text-white hover:bg-amber-500"
                           >
                             Reset OTP
@@ -1202,7 +1234,7 @@ export function App() {
                         )}
                         {['IN_PROGRESS', 'PAUSED', 'COMPLETED'].includes(b.status) && (
                           <button
-                            onClick={() => void adminForceComplete(b)}
+                            onClick={() => runAction(() => adminForceComplete(b))}
                             className="rounded bg-emerald-600/80 px-2 py-1 text-[11px] font-semibold text-white hover:bg-emerald-500"
                           >
                             Force Close
@@ -1217,7 +1249,7 @@ export function App() {
                           'PAUSED',
                         ].includes(b.status) && (
                           <button
-                            onClick={() => void adminForceCancel(b.id)}
+                            onClick={() => runAction(() => adminForceCancel(b.id))}
                             className="rounded bg-rose-600/80 px-2 py-1 text-[11px] font-semibold text-white hover:bg-rose-500"
                           >
                             Force Cancel
@@ -1272,7 +1304,7 @@ export function App() {
 
             {/* Add New Vehicle Type Form */}
             <form
-              onSubmit={createNewCategory}
+              onSubmit={(e) => runAction(() => createNewCategory(e))}
               className="grid grid-cols-2 gap-3 rounded-xl border border-slate-800 bg-slate-900 p-4 text-xs md:grid-cols-6"
             >
               <input
@@ -1350,7 +1382,7 @@ export function App() {
                         </div>
                         <div className="flex gap-1.5">
                           <button
-                            onClick={() => void toggleCategoryActive(cat)}
+                            onClick={() => runAction(() => toggleCategoryActive(cat))}
                             className={`rounded-lg px-2.5 py-1.5 text-xs font-semibold ${
                               cat.isActive
                                 ? 'bg-slate-800 text-emerald-400 hover:bg-slate-700'
@@ -1360,7 +1392,7 @@ export function App() {
                             {cat.isActive ? 'Active' : 'Hidden'}
                           </button>
                           <button
-                            onClick={() => void updatePricing(cat)}
+                            onClick={() => runAction(() => updatePricing(cat))}
                             className="rounded-lg bg-amber-500 px-3 py-1.5 text-xs font-semibold text-slate-950 hover:bg-amber-400"
                           >
                             Save

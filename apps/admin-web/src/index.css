@@ -3,3 +3,8 @@
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
+
+/* Keep Leaflet's internal z-indexes (up to 1000) inside the map, so alerts and dialogs show above it */
+.leaflet-container {
+  isolation: isolate;
+}

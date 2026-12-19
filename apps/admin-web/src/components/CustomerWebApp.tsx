@@ -401,7 +401,7 @@ export function CustomerWebApp({ onBackToAdmin }: { onBackToAdmin: () => void })
             <input
               required
               type="password"
-              placeholder="4-Digit PIN (Demo: 1234)"
+              placeholder="4-Digit PIN"
               value={pin}
               onChange={(e) => setPin(e.target.value)}
               className="w-full rounded-lg border border-slate-700 bg-slate-800 px-3 py-2.5 text-sm text-white"

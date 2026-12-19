@@ -7,6 +7,12 @@ import { authenticate, isValidIndianPhone, normalizeIndianPhone, signToken } fro
 import { requestLoginOtp, verifyLoginOtp } from '../services/whatsappOtp.service';
 import { deleteKycObjectFromS3 } from '../services/s3.service';
 import { setDriverOfflineInRedis } from '../services/tracking.service';
+import {
+  clearLoginAttempts,
+  isWeakPin,
+  registerLoginAttempt,
+  WEAK_PIN_MESSAGE,
+} from '../services/loginGuard.service';
 
 const router = Router();
 
@@ -29,6 +35,10 @@ router.post('/register', async (req, res, next) => {
     const normalizedPhone = normalizeIndianPhone(body.phone);
     if (!isValidIndianPhone(normalizedPhone)) {
       res.status(400).json({ error: 'Please enter a valid 10-digit mobile number' });
+      return;
+    }
+    if (isWeakPin(body.pin)) {
+      res.status(400).json({ error: WEAK_PIN_MESSAGE });
       return;
     }
     const passwordHash = await bcrypt.hash(body.pin, 10);
@@ -92,6 +102,16 @@ router.post('/login', async (req, res, next) => {
       res.status(400).json({ error: 'Please enter a valid 10-digit mobile number' });
       return;
     }
+    const guard = await registerLoginAttempt(normalizedPhone);
+    if (guard.locked) {
+      const minutes = Math.max(1, Math.ceil(guard.retryAfterSec / 60));
+      res.setHeader('Retry-After', String(guard.retryAfterSec));
+      res.status(429).json({
+        error: `Too many wrong PIN attempts for this number. Please try again in ${minutes} minute${minutes === 1 ? '' : 's'}.`,
+      });
+      return;
+    }
+
     const result = await pool.query(
       `SELECT id, phone, name, email, role, password_hash, is_active, token_version
        FROM users
@@ -105,6 +125,7 @@ router.post('/login', async (req, res, next) => {
       res.status(401).json({ error: 'Invalid phone number or PIN' });
       return;
     }
+    await clearLoginAttempts(normalizedPhone);
     if (!user.is_active) {
       res.status(403).json({ error: 'Account is suspended. Contact support.' });
       return;

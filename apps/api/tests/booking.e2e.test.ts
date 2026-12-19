@@ -61,14 +61,14 @@ describe('BookAWheel End-to-End API Integration Tests', () => {
 
     const cust = await api<{ token: string }>('/api/v1/auth/register', null, {
       method: 'POST',
-      body: JSON.stringify({ name: 'Test Customer', phone: randomPhone('811'), pin: '1234', role: 'CUSTOMER' }),
+      body: JSON.stringify({ name: 'Test Customer', phone: randomPhone('811'), pin: '4821', role: 'CUSTOMER' }),
     });
     assert.equal(cust.status, 201);
     customerToken = cust.data.token;
 
     const d1 = await api<{ token: string; user: { id: string } }>('/api/v1/auth/register', null, {
       method: 'POST',
-      body: JSON.stringify({ name: 'Test Auto Driver', phone: randomPhone('822'), pin: '1234', role: 'DRIVER' }),
+      body: JSON.stringify({ name: 'Test Auto Driver', phone: randomPhone('822'), pin: '4821', role: 'DRIVER' }),
     });
     assert.equal(d1.status, 201);
     autoDriverToken = d1.data.token;
@@ -76,7 +76,7 @@ describe('BookAWheel End-to-End API Integration Tests', () => {
 
     const d2 = await api<{ token: string; user: { id: string } }>('/api/v1/auth/register', null, {
       method: 'POST',
-      body: JSON.stringify({ name: 'Test JCB Operator', phone: randomPhone('833'), pin: '1234', role: 'DRIVER' }),
+      body: JSON.stringify({ name: 'Test JCB Operator', phone: randomPhone('833'), pin: '4821', role: 'DRIVER' }),
     });
     assert.equal(d2.status, 201);
     jcbDriverToken = d2.data.token;

@@ -1,4 +1,5 @@
 import crypto from 'crypto';
+import { pool } from '../config/db';
 import { env } from '../config/env';
 
 let cachedAccessToken: { token: string; expiresAt: number } | null = null;
@@ -116,5 +117,19 @@ export async function sendPushNotification(payload: PushPayload): Promise<'fcm' 
   } catch (err) {
     console.error('[FCM] Network error:', err);
     return 'mock';
+  }
+}
+
+/** Looks up a user's device token and sends a push. Never throws, so it is safe to call without await. */
+export async function sendPushToUser(
+  userId: string,
+  payload: Omit<PushPayload, 'fcmToken'>
+): Promise<void> {
+  try {
+    const res = await pool.query(`SELECT fcm_token FROM users WHERE id = $1`, [userId]);
+    const fcmToken = res.rows[0]?.fcm_token;
+    if (fcmToken) await sendPushNotification({ ...payload, fcmToken });
+  } catch (err) {
+    console.error('[FCM] sendPushToUser failed:', err);
   }
 }

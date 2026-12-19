@@ -1128,7 +1128,7 @@ describe('10. Security Hardening: IDOR, Vehicle Takeover, OTP & Cab Tier Pricing
     const adminResetAttempt = await jsonReq(`${API_URL}/api/v1/admin/users/reset-pin-by-phone`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${adm.body.token}` },
-      body: JSON.stringify({ phone: '9999999999', newPin: '0000' }),
+      body: JSON.stringify({ phone: '9999999999', newPin: '5739' }),
     });
     assert.equal(adminResetAttempt.status, 404, 'Support PIN reset must never target ADMIN accounts');
   });
@@ -1140,7 +1140,7 @@ describe('10. Security Hardening: IDOR, Vehicle Takeover, OTP & Cab Tier Pricing
       body: JSON.stringify({
         name: 'Temp Delete Driver',
         phone: tempPhone,
-        pin: '4321',
+        pin: '4826',
         role: 'DRIVER',
       }),
     });
@@ -1251,7 +1251,7 @@ describe('10. Security Hardening: IDOR, Vehicle Takeover, OTP & Cab Tier Pricing
     const resetRes = await jsonReq<{ ok: boolean }>(`${API_URL}/api/v1/admin/users/reset-pin-by-phone`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${adm.body.token}` },
-      body: JSON.stringify({ phone: `+91 ${tempPhone}`, newPin: '5678' }),
+      body: JSON.stringify({ phone: `+91 ${tempPhone}`, newPin: '5739' }),
     });
     assert.equal(resetRes.status, 200, 'PIN reset must normalize +91 phone numbers');
 
@@ -1263,7 +1263,7 @@ describe('10. Security Hardening: IDOR, Vehicle Takeover, OTP & Cab Tier Pricing
     // 3. Sign in with new PIN, create an open SCHEDULED pre-booking, then delete account
     const relogin = await jsonReq<{ token: string }>(`${API_URL}/api/v1/auth/login`, {
       method: 'POST',
-      body: JSON.stringify({ phone: tempPhone, pin: '5678' }),
+      body: JSON.stringify({ phone: tempPhone, pin: '5739' }),
     });
     assert.equal(relogin.status, 200);
     const newToken = relogin.body.token;
@@ -1418,7 +1418,7 @@ describe('10. Security Hardening: IDOR, Vehicle Takeover, OTP & Cab Tier Pricing
       const shortReset = await jsonReq(`${API_URL}/api/v1/admin/users/reset-pin-by-phone`, {
         method: 'POST',
         headers: { Authorization: `Bearer ${adm.body.token}` },
-        body: JSON.stringify({ phone: '91 123456  ', newPin: '5678' }),
+        body: JSON.stringify({ phone: '91 123456  ', newPin: '5739' }),
       });
       assert.equal(shortReset.status, 400, 'Admin PIN reset must reject numbers with fewer than 10 digits');
     }

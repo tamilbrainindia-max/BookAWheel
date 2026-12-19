@@ -86,8 +86,9 @@ export async function startDriverGpsTracking(isOnTrip: boolean) {
 
   await Location.startLocationUpdatesAsync(BACKGROUND_LOCATION_TASK, {
     accuracy: Location.Accuracy.High,
-    timeInterval: isOnTrip ? 4000 : 12000, // 4s on trip, 12s when idle online (battery friendly)
-    distanceInterval: isOnTrip ? 15 : 40,
+    timeInterval: isOnTrip ? 4000 : 20000, // 4s on trip, 20s when idle online (battery friendly)
+    // Idle must be 0: any minimum distance stops updates from a parked driver, who then looks offline
+    distanceInterval: isOnTrip ? 15 : 0,
     foregroundService: {
       notificationTitle: 'BookAWheel Driver Online',
       notificationBody: isOnTrip

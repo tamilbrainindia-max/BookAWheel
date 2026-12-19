@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { calculateEstimatedFare, computeWorkMinutes } from '../src/services/fare.service';
+import { calculateEstimatedFare, computeWorkMinutes, limitOvertimeFare } from '../src/services/fare.service';
 import { haversineKm } from '../src/services/routing.service';
 
 describe('Fare & Work-Timer Unit Tests', () => {
@@ -63,5 +63,35 @@ describe('Fare & Work-Timer Unit Tests', () => {
     // Eruvadi (8.4418, 77.6054) to Tirunelveli (8.7139, 77.7567) ~ 34.5 km straight
     const km = haversineKm(8.4418, 77.6054, 8.7139, 77.7567);
     assert.ok(km > 30 && km < 40, `Expected ~34km, got ${km}`);
+  });
+});
+
+describe('Forgotten-trip fare limit', () => {
+  const auto = {
+    booking_mode: 'POINT_TO_POINT' as const,
+    base_fare: 40,
+    per_km_rate: 14,
+    per_min_rate: 1.5,
+    per_hour_rate: 0,
+    min_hours: 1,
+    mobilization_fee: 0,
+    commission_pct: 10,
+  };
+
+  it('caps a ride left open for 6 hours at the estimate plus 60 billed minutes', () => {
+    const raw = calculateEstimatedFare(auto, { distanceKm: 5, durationMin: 360 });
+    const res = limitOvertimeFare(auto, raw, 125);
+    assert.equal(res.totalFare, 215); // 125 + 60 * 1.5
+    assert.equal(res.commissionAmount, 22);
+    assert.equal(res.driverEarning, 193);
+  });
+
+  it('leaves ordinary delays and hourly jobs unchanged', () => {
+    const delayed = calculateEstimatedFare(auto, { distanceKm: 5, durationMin: 40 });
+    assert.deepEqual(limitOvertimeFare(auto, delayed, 125), delayed);
+
+    const jcb = { ...auto, booking_mode: 'HOURLY_SITE' as const, per_hour_rate: 1100 };
+    const longJob = calculateEstimatedFare(jcb, { estimatedHours: 9 });
+    assert.deepEqual(limitOvertimeFare(jcb, longJob, 2200), longJob);
   });
 });

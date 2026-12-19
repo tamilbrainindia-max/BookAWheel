@@ -8,10 +8,11 @@ import { getRouteMetrics } from '../services/routing.service';
 import {
   calculateEstimatedFare,
   computeWorkMinutes,
+  limitOvertimeFare,
   resolveCabTierMultiplier,
 } from '../services/fare.service';
 import { findNearbyDrivers } from '../services/tracking.service';
-import { sendPushNotification } from '../services/push.service';
+import { sendPushNotification, sendPushToUser } from '../services/push.service';
 import { getIO } from '../sockets';
 
 const router = Router();
@@ -475,6 +476,20 @@ router.post('/:id/accept', authenticate, requireRole('DRIVER'), async (req, res,
       formatBookingRow(updated, true)
     );
 
+    const pickupTime = updated.is_scheduled && updated.scheduled_at
+      ? new Date(updated.scheduled_at).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })
+      : null;
+    const driverLabel = [updated.driver_name || 'Your driver', updated.vehicle_reg_number && `(${updated.vehicle_reg_number})`]
+      .filter(Boolean)
+      .join(' ');
+    void sendPushToUser(updated.customer_id, {
+      title: '🚗 Driver Assigned!',
+      body: pickupTime
+        ? `${driverLabel} accepted your pre-booking for ${pickupTime}.`
+        : `${driverLabel} accepted your booking and is on the way.`,
+      data: { bookingId: updated.id, type: 'DRIVER_ASSIGNED' },
+    });
+
     res.json({ booking: formatBookingRow(updated, false) });
   } catch (err) {
     next(err);
@@ -725,12 +740,18 @@ router.post('/:id/complete', authenticate, requireRole('DRIVER'), async (req, re
       );
       const isSubscription = driverProf.rows[0]?.billing_model === 'SUBSCRIPTION';
 
-      const fare = calculateEstimatedFare(b, {
-        distanceKm: Number(b.distance_km ?? 0),
-        durationMin: workMinutes ?? 0,
-        estimatedHours: billableHours,
-        fareMultiplier: Number(b.fare_multiplier ?? 1.0),
-      });
+      const fareMultiplier = Number(b.fare_multiplier ?? 1.0);
+      const fare = limitOvertimeFare(
+        b,
+        calculateEstimatedFare(b, {
+          distanceKm: Number(b.distance_km ?? 0),
+          durationMin: workMinutes ?? 0,
+          estimatedHours: billableHours,
+          fareMultiplier,
+        }),
+        b.estimated_fare,
+        fareMultiplier
+      );
 
       // Subscription drivers keep 100% of fare (0% commission); Commission drivers owe platform %
       const finalCommission = isSubscription ? 0 : fare.commissionAmount;
@@ -780,6 +801,11 @@ router.post('/:id/complete', authenticate, requireRole('DRIVER'), async (req, re
       SOCKET_EVENTS.BOOKING_UPDATED,
       formatBookingRow(updated, true)
     );
+    void sendPushToUser(updated.customer_id, {
+      title: '🏁 Trip Completed',
+      body: `Final fare: ₹${Number(updated.final_fare)}. Thank you for riding with BookAWheel!`,
+      data: { bookingId: updated.id, type: 'TRIP_COMPLETED' },
+    });
 
     res.json({ booking: formatBookingRow(updated, false) });
   } catch (err) {
@@ -845,6 +871,14 @@ router.post('/:id/cancel', authenticate, async (req, res, next) => {
       // Evict the cancelling driver from the booking room so they stop receiving updates or customer PII
       io.in(`user:${driverId}`).socketsLeave(`booking:${updated.id}`);
       io.to(`booking:${updated.id}`).emit(SOCKET_EVENTS.BOOKING_UPDATED, formatBookingRow(updated, false));
+
+      void sendPushToUser(updated.customer_id, {
+        title: '🔄 Your Driver Cancelled',
+        body: row.is_scheduled
+          ? 'Your pre-booking is still active. We are arranging another driver.'
+          : 'Your booking is still active. We are finding you another driver.',
+        data: { bookingId: updated.id, type: 'DRIVER_CANCELLED' },
+      });
 
       // Re-dispatch instant booking to other nearby drivers (excluding ALL drivers in declined_driver_ids)
       if (!row.is_scheduled) {

@@ -8,6 +8,7 @@ import { ZodError } from 'zod';
 import { env } from './config/env';
 import { pool } from './config/db';
 import { redis } from './config/redis';
+import { verifyToken } from './middleware/auth';
 import { initSockets } from './sockets';
 import { startPrebookingReminderScheduler } from './services/reminder.service';
 import authRoutes from './routes/auth.routes';
@@ -16,6 +17,17 @@ import bookingsRoutes from './routes/bookings.routes';
 import driversRoutes from './routes/drivers.routes';
 import adminRoutes from './routes/admin.routes';
 import mapsRoutes from './routes/maps.routes';
+
+/** Signed-in user ID when the request carries a validly signed token, otherwise null. */
+function signedInUserId(req: Request): string | null {
+  const header = req.headers.authorization;
+  if (!header?.startsWith('Bearer ')) return null;
+  try {
+    return verifyToken(header.slice(7)).userId;
+  } catch {
+    return null;
+  }
+}
 
 const app = express();
 app.set('trust proxy', 1);
@@ -34,11 +46,13 @@ app.use(
 app.use(express.json({ limit: '2mb' }));
 app.use('/uploads', express.static(path.join(process.cwd(), 'uploads')));
 
+// Per-IP ceiling only: guessing one account's PIN is stopped per phone number in loginGuard.service.
+// Kept above 10 because many mobile customers share one carrier IP address.
 app.use(
   '/api/v1/auth/login',
   rateLimit({
     windowMs: 15 * 60 * 1000,
-    max: 10,
+    max: 30,
     skipSuccessfulRequests: true,
     standardHeaders: true,
     legacyHeaders: false,
@@ -46,11 +60,17 @@ app.use(
   })
 );
 
+// Count signed-in requests per user, so customers behind one mobile-network IP don't block each other
 app.use(
   '/api/',
   rateLimit({
     windowMs: 60 * 1000,
     max: 180,
+    keyGenerator: (req) => {
+      const userId = signedInUserId(req);
+      return userId ? `user:${userId}` : `ip:${req.ip ?? 'unknown'}`;
+    },
+    message: { error: 'Too many requests. Please wait a moment and try again.' },
     standardHeaders: true,
     legacyHeaders: false,
   })

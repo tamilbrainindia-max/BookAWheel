@@ -9,6 +9,7 @@ import { formatBookingRow, getBookingById } from './bookings.routes';
 import { signKycUrl } from '../services/s3.service';
 import { setDriverOfflineInRedis } from '../services/tracking.service';
 import { processPrebookingReminders } from '../services/reminder.service';
+import { clearLoginAttempts, isWeakPin, WEAK_PIN_MESSAGE } from '../services/loginGuard.service';
 import { sendPushNotification } from '../services/push.service';
 import { getIO } from '../sockets';
 
@@ -202,19 +203,43 @@ router.post('/drivers/:driverId/collect-commission', async (req, res, next) => {
       .parse(req.body);
 
     const driverId = req.params.driverId;
-    await pool.query(
-      `UPDATE driver_profiles
-       SET commission_due = GREATEST(0, commission_due - $2), updated_at = NOW()
-       WHERE user_id = $1`,
-      [driverId, body.amount]
-    );
-    await pool.query(
-      `INSERT INTO transactions (user_id, type, amount, note)
-       VALUES ($1, 'COMMISSION_SETTLEMENT', $2, $3)`,
-      [driverId, body.amount, `Commission collected (${body.paymentRef})`]
-    );
+    // Balance and ledger change together; the row lock stops a double-click collecting twice
+    const remainingDue = await withTransaction(async (client) => {
+      const fail = (status: number, message: string) =>
+        Object.assign(new Error(message), { status });
 
-    res.json({ ok: true, collected: body.amount });
+      const prof = await client.query(
+        `SELECT commission_due::float AS due FROM driver_profiles WHERE user_id = $1 FOR UPDATE`,
+        [driverId]
+      );
+      if (!prof.rows[0]) throw fail(404, 'Driver not found');
+
+      const due = Number(prof.rows[0].due);
+      if (body.amount > due) {
+        throw fail(
+          400,
+          due > 0
+            ? `Amount ₹${body.amount} is more than the ₹${due} commission due.`
+            : 'This driver has no commission due.'
+        );
+      }
+
+      const upd = await client.query(
+        `UPDATE driver_profiles
+         SET commission_due = commission_due - $2, updated_at = NOW()
+         WHERE user_id = $1
+         RETURNING commission_due::float AS due`,
+        [driverId, body.amount]
+      );
+      await client.query(
+        `INSERT INTO transactions (user_id, type, amount, note)
+         VALUES ($1, 'COMMISSION_SETTLEMENT', $2, $3)`,
+        [driverId, body.amount, `Commission collected (${body.paymentRef})`]
+      );
+      return Number(upd.rows[0].due);
+    });
+
+    res.json({ ok: true, collected: body.amount, remainingDue });
   } catch (err) {
     next(err);
   }
@@ -332,8 +357,12 @@ router.get('/prebookings', async (_req, res, next) => {
        JOIN users cu ON cu.id = b.customer_id
        LEFT JOIN users du ON du.id = b.driver_id
        WHERE b.is_scheduled = TRUE
-       ORDER BY b.scheduled_at ASC
-       LIMIT 100`
+       -- Open pre-bookings first (soonest on top), then finished ones (newest on top)
+       ORDER BY (b.status IN ('COMPLETED', 'PAID', 'CANCELLED_BY_CUSTOMER', 'CANCELLED_BY_DRIVER', 'EXPIRED')) ASC,
+                CASE WHEN b.status NOT IN ('COMPLETED', 'PAID', 'CANCELLED_BY_CUSTOMER', 'CANCELLED_BY_DRIVER', 'EXPIRED')
+                     THEN b.scheduled_at END ASC,
+                b.scheduled_at DESC
+       LIMIT 300`
     );
     res.json({ prebookings: result.rows });
   } catch (err) {
@@ -1057,6 +1086,11 @@ router.post('/users/reset-pin-by-phone', async (req, res, next) => {
       res.status(400).json({ error: 'Please enter a valid 10-digit mobile number' });
       return;
     }
+    if (isWeakPin(body.newPin)) {
+      res.status(400).json({ error: WEAK_PIN_MESSAGE });
+      return;
+    }
+
     const hash = await bcrypt.hash(body.newPin.trim(), 10);
     const upd = await pool.query(
       `UPDATE users
@@ -1073,6 +1107,7 @@ router.post('/users/reset-pin-by-phone', async (req, res, next) => {
       res.status(404).json({ error: 'Active Customer or Driver with that phone number not found' });
       return;
     }
+    await clearLoginAttempts(normalizedPhone);
     try {
       getIO().in(`user:${upd.rows[0].id}`).disconnectSockets(true);
     } catch {
