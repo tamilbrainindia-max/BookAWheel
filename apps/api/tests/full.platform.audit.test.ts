@@ -1443,8 +1443,35 @@ describe('10. Security Hardening: IDOR, Vehicle Takeover, OTP & Cab Tier Pricing
       'Driver cancel must evict cancelling driver from booking socket room'
     );
     assert.ok(
-      reminderSrc.includes('processPendingS3Deletions'),
-      '60s background scheduler must retry pending_s3_deletions'
+      reminderSrc.includes('processPendingS3Deletions') && reminderSrc.includes('3_600_000'),
+      'Background scheduler must retry pending_s3_deletions hourly (3_600_000 ms)'
+    );
+    const readmeSrc = fs.readFileSync(path.join(repoRoot, 'README.md'), 'utf8');
+    const memSrc = fs.readFileSync(path.join(repoRoot, 'PROJECT_MEMORY.md'), 'utf8');
+    const seedSrc = fs.readFileSync(path.join(repoRoot, 'apps', 'api', 'src', 'db', 'seed.ts'), 'utf8');
+    const custWebSrc = fs.readFileSync(
+      path.join(repoRoot, 'apps', 'admin-web', 'src', 'components', 'CustomerWebApp.tsx'),
+      'utf8'
+    );
+    const drvWebSrc = fs.readFileSync(
+      path.join(repoRoot, 'apps', 'admin-web', 'src', 'components', 'DriverWebApp.tsx'),
+      'utf8'
+    );
+    assert.ok(
+      !readmeSrc.includes('Demo Credentials') && !readmeSrc.includes('9999999999'),
+      'Public README must not advertise Admin or Demo phone numbers/PINs'
+    );
+    assert.ok(
+      !memSrc.includes('9999999999') && !memSrc.includes('1234'),
+      'PROJECT_MEMORY.md must not list Admin or Demo phone numbers/PINs'
+    );
+    assert.ok(
+      seedSrc.includes("process.env.NODE_ENV === 'production'"),
+      'seed.ts must refuse to run in NODE_ENV=production'
+    );
+    assert.ok(
+      !custWebSrc.includes("useState('1234')") && !drvWebSrc.includes("useState('1234')"),
+      'Web booking apps must not pre-fill 1234 as the default PIN'
     );
     assert.ok(
       adminWebSrc.includes('/^\\d+(\\.\\d{1,2})?$/') && !adminWebSrc.includes('finalFare: Number(fareStr) || 0'),

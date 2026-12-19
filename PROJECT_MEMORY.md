@@ -21,11 +21,6 @@
 - **Backend API + Socket.IO:** `http://localhost:4500`
 - **Admin / Web Apps:** `http://localhost:5173`
 - **Node SSL Note (Windows):** Use `$env:NODE_OPTIONS='--use-system-ca'` when running `npm install` on this machine.
-- **Seeded Demo Accounts (PIN: `1234`):**
-  - Admin: `9999999999`
-  - Customer: `9000000001`
-  - Auto Driver: `9000000002`
-  - JCB Operator: `9000000003`
 
 ## Core Domain Rules Built
 1. **Dual Booking Modes:**

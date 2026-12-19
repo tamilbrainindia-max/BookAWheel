@@ -132,7 +132,7 @@ export async function processPendingS3Deletions(): Promise<number> {
   const res = await pool.query(
     `SELECT id, s3_url
      FROM pending_s3_deletions
-     WHERE attempts < 20
+     WHERE attempts < 72
      ORDER BY created_at ASC
      LIMIT 20`
   );
@@ -155,7 +155,7 @@ export async function processPendingS3Deletions(): Promise<number> {
 }
 
 export function startPrebookingReminderScheduler() {
-  // Check every 60 seconds for pre-bookings starting within 30 minutes, stale bookings & pending S3 deletions
+  // Check every 60 seconds for pre-bookings starting within 30 minutes & stale bookings
   setInterval(() => {
     void processPrebookingReminders().catch((err) => {
       console.error('[PreBooking Reminder] Job error:', err);
@@ -163,9 +163,14 @@ export function startPrebookingReminderScheduler() {
     void expireStaleSearchingBookings().catch((err) => {
       console.error('[Booking Expiry] Job error:', err);
     });
+  }, 60_000);
+
+  // Retry failed S3 KYC deletions hourly (up to 72 attempts / 3 days)
+  setInterval(() => {
     void processPendingS3Deletions().catch((err) => {
       console.error('[S3 Retry Delete] Job error:', err);
     });
-  }, 60_000);
-  console.log('[PreBooking Reminder] Scheduler started (60s interval, 30m lead time + 15m expiry + S3 retry)');
+  }, 3_600_000);
+
+  console.log('[PreBooking Reminder] Scheduler started (60s reminders/expiry + hourly S3 deletion retry)');
 }

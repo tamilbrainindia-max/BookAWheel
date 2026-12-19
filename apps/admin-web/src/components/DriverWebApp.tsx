@@ -22,7 +22,7 @@ export function DriverWebApp({ onBackToAdmin }: { onBackToAdmin: () => void }) {
   const [mode, setMode] = useState<'register' | 'login'>('register');
   const [name, setName] = useState('');
   const [phone, setPhone] = useState('');
-  const [pin, setPin] = useState('1234');
+  const [pin, setPin] = useState('');
   const [msg, setMsg] = useState('');
   const [err, setErr] = useState('');
 

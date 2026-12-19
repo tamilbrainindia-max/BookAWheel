@@ -41,9 +41,3 @@ npm run dev:customer
   GOOGLE_MAPS_API_KEY=your_google_maps_api_key_here
   ```
   Restart the API — `/api/v1/maps/search` and `/api/v1/maps/reverse` will automatically switch to Google Places/Geocoding while keeping your Admin Fleet Map, OSRM routing, and Driver Google Maps Navigation 100% free.
-
-## Demo Credentials (PIN: `1234`)
-- **Admin:** `9999999999` / `1234`
-- **Customer:** `9000000001` / `1234`
-- **Auto Driver:** `9000000002` / `1234`
-- **JCB Operator:** `9000000003` / `1234`

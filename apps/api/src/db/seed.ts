@@ -2,6 +2,10 @@ import bcrypt from 'bcryptjs';
 import { pool } from '../config/db';
 
 async function seed() {
+  if (process.env.NODE_ENV === 'production') {
+    console.error('[Seed] Refusing to run demo seed script in NODE_ENV=production.');
+    process.exit(1);
+  }
   console.log('[Seed] Seeding BookAWheel initial data...');
 
   const categories = [
