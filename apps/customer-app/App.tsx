@@ -1910,24 +1910,53 @@ export default function App() {
               {history.length === 0 ? (
                 <Text style={styles.meta}>No past bookings yet.</Text>
               ) : (
-                history.map((b) => (
-                  <View key={b.id} style={styles.historyItem}>
-                    <View style={styles.rowBetween}>
-                      <Text style={styles.historyTitle}>
-                        {b.categoryName} • {b.status}
-                      </Text>
-                      <Text style={styles.historyFare}>₹{b.finalFare ?? b.estimatedFare}</Text>
-                    </View>
-                    <Text style={styles.meta}>From: {b.pickupAddress}</Text>
-                    {b.dropAddress && <Text style={styles.meta}>To: {b.dropAddress}</Text>}
-                    {b.workNotes && <Text style={styles.meta}>{b.workNotes}</Text>}
-                    {b.ratingScore ? (
-                      <Text style={[styles.amberTiny, { marginTop: 4 }]}>
-                        ⭐ Rated {b.ratingScore}/5{b.ratingComment ? ` • ${b.ratingComment}` : ''}
-                      </Text>
-                    ) : null}
-                  </View>
-                ))
+                history.map((b) => {
+                  const canReopen = [
+                    'SCHEDULED',
+                    'SEARCHING',
+                    'DRIVER_ASSIGNED',
+                    'DRIVER_ARRIVED',
+                    'IN_PROGRESS',
+                    'PAUSED',
+                  ].includes(b.status);
+                  return (
+                    <TouchableOpacity
+                      key={b.id}
+                      style={styles.historyItem}
+                      disabled={!canReopen}
+                      onPress={() => {
+                        setActiveBooking(b);
+                        socketRef.current?.emit('booking:join', b.id);
+                        setHistoryOpen(false);
+                      }}
+                    >
+                      <View style={styles.rowBetween}>
+                        <Text style={styles.historyTitle}>
+                          {b.categoryName} • {b.status}
+                        </Text>
+                        <Text style={styles.historyFare}>₹{b.finalFare ?? b.estimatedFare}</Text>
+                      </View>
+                      {b.isScheduled && b.scheduledAt && (
+                        <Text style={styles.amberTiny}>
+                          🗓 {new Date(b.scheduledAt).toLocaleString()}
+                        </Text>
+                      )}
+                      <Text style={styles.meta}>From: {b.pickupAddress}</Text>
+                      {b.dropAddress && <Text style={styles.meta}>To: {b.dropAddress}</Text>}
+                      {b.workNotes && <Text style={styles.meta}>{b.workNotes}</Text>}
+                      {canReopen && (
+                        <Text style={[styles.amberTiny, { marginTop: 4 }]}>
+                          Tap to view OTP / Manage booking →
+                        </Text>
+                      )}
+                      {b.ratingScore ? (
+                        <Text style={[styles.amberTiny, { marginTop: 4 }]}>
+                          ⭐ Rated {b.ratingScore}/5{b.ratingComment ? ` • ${b.ratingComment}` : ''}
+                        </Text>
+                      ) : null}
+                    </TouchableOpacity>
+                  );
+                })
               )}
             </ScrollView>
 

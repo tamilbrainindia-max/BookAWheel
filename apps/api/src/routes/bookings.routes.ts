@@ -553,6 +553,10 @@ router.post('/:id/start', authenticate, requireRole('DRIVER'), async (req, res, 
         throw err;
       }
       if (b.start_otp !== otp) {
+        await client.query(
+          `UPDATE bookings SET otp_attempts = otp_attempts + 1, updated_at = NOW() WHERE id = $1`,
+          [bookingId]
+        );
         otpMismatch = true;
         return;
       }
@@ -571,11 +575,6 @@ router.post('/:id/start', authenticate, requireRole('DRIVER'), async (req, res, 
     });
 
     if (otpMismatch) {
-      // Persist failed OTP attempt OUTSIDE the transaction so it is never rolled back
-      await pool.query(
-        `UPDATE bookings SET otp_attempts = otp_attempts + 1, updated_at = NOW() WHERE id = $1`,
-        [bookingId]
-      );
       res.status(400).json({ error: 'Invalid 4-digit Start OTP' });
       return;
     }
@@ -830,7 +829,7 @@ router.post('/:id/cancel', authenticate, async (req, res, next) => {
          WHERE id = $1
            AND driver_id = $3
            AND status IN ('DRIVER_ASSIGNED', 'DRIVER_ARRIVED')
-         RETURNING id, is_scheduled, category_id,
+         RETURNING id, is_scheduled, category_id, declined_driver_ids,
                    ST_Y(pickup_location::geometry) AS pickup_lat,
                    ST_X(pickup_location::geometry) AS pickup_lng`,
         [bookingId, reason, driverId]
@@ -845,7 +844,7 @@ router.post('/:id/cancel', authenticate, async (req, res, next) => {
       const io = getIO();
       io.to(`booking:${updated.id}`).emit(SOCKET_EVENTS.BOOKING_UPDATED, formatBookingRow(updated, false));
 
-      // Re-dispatch instant booking to other nearby drivers (excluding cancelling driver)
+      // Re-dispatch instant booking to other nearby drivers (excluding ALL drivers in declined_driver_ids)
       if (!row.is_scheduled) {
         const catRes = await pool.query(
           `SELECT search_radius_km FROM vehicle_categories WHERE id = $1`,
@@ -859,7 +858,10 @@ router.post('/:id/cancel', authenticate, async (req, res, next) => {
           radiusKm
         );
         const offer = stripUnassignedCustomerPii(formatBookingRow(updated, false));
-        const otherDrivers = nearby.filter((d) => d.driverId !== driverId);
+        const declinedSet = new Set<string>(
+          Array.isArray(row.declined_driver_ids) ? row.declined_driver_ids : [driverId]
+        );
+        const otherDrivers = nearby.filter((d) => !declinedSet.has(d.driverId));
         for (const d of otherDrivers) {
           io.to(`user:${d.driverId}`).emit(SOCKET_EVENTS.BOOKING_NEW_REQUEST, {
             booking: offer,

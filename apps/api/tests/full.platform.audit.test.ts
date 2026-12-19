@@ -889,23 +889,28 @@ describe('10. Security Hardening: IDOR, Vehicle Takeover, OTP & Cab Tier Pricing
     });
     assert.equal(acc.status, 200);
 
-    // 5 wrong OTP attempts must return 400 and persist the counter
-    for (let i = 0; i < 5; i++) {
-      const attempt = await jsonReq(`${API_URL}/api/v1/bookings/${bId}/start`, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${drv.body.token}` },
-        body: JSON.stringify({ otp: wrongOtp }),
-      });
-      assert.equal(attempt.status, 400, `Attempt ${i + 1} should return 400`);
-    }
+    // Fire 10 simultaneous wrong OTP guesses to verify FOR UPDATE lock prevents concurrent brute-force bypass
+    const burst = await Promise.all(
+      Array.from({ length: 10 }, () =>
+        jsonReq(`${API_URL}/api/v1/bookings/${bId}/start`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${drv.body.token}` },
+          body: JSON.stringify({ otp: wrongOtp }),
+        })
+      )
+    );
+    const badCount = burst.filter((r) => r.status === 400).length;
+    const lockedCount = burst.filter((r) => r.status === 429).length;
+    assert.equal(badCount, 5, `Expected strictly 5 wrong-OTP 400 responses, got ${badCount}`);
+    assert.equal(lockedCount, 5, `Expected strictly 5 lockout 429 responses, got ${lockedCount}`);
 
-    // 6th attempt MUST be locked out with 429 Too Many Requests
+    // Even the real OTP MUST now be locked out with 429 Too Many Requests
     const locked = await jsonReq(`${API_URL}/api/v1/bookings/${bId}/start`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${drv.body.token}` },
       body: JSON.stringify({ otp: created.body.booking.startOtp }),
     });
-    assert.equal(locked.status, 429, '6th OTP attempt must return 429 lockout');
+    assert.equal(locked.status, 429, 'Subsequent OTP attempt after 5 failures must return 429 lockout');
 
     // Driver cancels -> booking returns to SEARCHING, but this driver must NOT see it again in open/available
     const drvCancel = await jsonReq<{ booking: { status: string } }>(

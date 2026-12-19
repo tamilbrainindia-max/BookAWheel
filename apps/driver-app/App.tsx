@@ -566,6 +566,7 @@ export default function App() {
         method: 'POST',
       });
       setActiveBooking(res.booking);
+      setHistory((prev) => [res.booking, ...prev.filter((b) => b.id !== bookingId)]);
       setIncomingRequest(null);
       setScheduledOpen((prev) => prev.filter((b) => b.id !== bookingId));
       setActiveTab('JOBS');
@@ -1329,6 +1330,18 @@ export default function App() {
                     <TouchableOpacity style={styles.primaryBtn} onPress={markArrived}>
                       <Text style={styles.primaryBtnText}>I Have Arrived at Pickup</Text>
                     </TouchableOpacity>
+                    {activeBooking.isScheduled && (
+                      <TouchableOpacity
+                        style={styles.secondaryBtn}
+                        onPress={() => {
+                          setActiveBooking(null);
+                          setTrackingContext({ bookingId: undefined });
+                          if (isOnline) void startDriverGpsTracking(false);
+                        }}
+                      >
+                        <Text style={styles.secondaryBtnText}>Back to Requests</Text>
+                      </TouchableOpacity>
+                    )}
                     <TouchableOpacity style={styles.dangerBtn} onPress={cancelActiveBooking}>
                       <Text style={styles.dangerBtnText}>Cancel &amp; Re-dispatch</Text>
                     </TouchableOpacity>
@@ -1481,25 +1494,49 @@ export default function App() {
             </View>
 
             <View style={styles.card}>
-              <Text style={styles.sectionTitle}>Completed Jobs ({history.length})</Text>
+              <Text style={styles.sectionTitle}>My Jobs &amp; History ({history.length})</Text>
               {history.length === 0 ? (
-                <Text style={styles.meta}>No completed rides or jobs yet.</Text>
+                <Text style={styles.meta}>No rides or jobs yet.</Text>
               ) : (
-                history.map((b) => (
-                  <View key={b.id} style={styles.historyRow}>
-                    <View style={styles.rowBetween}>
-                      <Text style={styles.jobHeadline}>
-                        {b.categoryName} • {b.status}
-                      </Text>
-                      <Text style={styles.earnText}>
-                        ₹{b.driverEarning ?? b.finalFare ?? b.estimatedFare}
-                      </Text>
-                    </View>
-                    <Text style={styles.meta}>Customer: {b.customerName}</Text>
-                    <Text style={styles.meta}>From: {b.pickupAddress}</Text>
-                    {b.dropAddress && <Text style={styles.meta}>To: {b.dropAddress}</Text>}
-                  </View>
-                ))
+                history.map((b) => {
+                  const canOpen = ACTIVE_STATUSES.includes(b.status);
+                  return (
+                    <TouchableOpacity
+                      key={b.id}
+                      style={styles.historyRow}
+                      disabled={!canOpen}
+                      onPress={() => {
+                        setActiveBooking(b);
+                        setTrackingContext({ bookingId: b.id });
+                        if (isOnline) void startDriverGpsTracking(true);
+                        socketRef.current?.emit('booking:join', b.id);
+                        setActiveTab('JOBS');
+                      }}
+                    >
+                      <View style={styles.rowBetween}>
+                        <Text style={styles.jobHeadline}>
+                          {b.categoryName} • {b.status}
+                        </Text>
+                        <Text style={styles.earnText}>
+                          ₹{b.driverEarning ?? b.finalFare ?? b.estimatedFare}
+                        </Text>
+                      </View>
+                      {b.isScheduled && b.scheduledAt && (
+                        <Text style={styles.amberText}>
+                          🗓 {new Date(b.scheduledAt).toLocaleString()}
+                        </Text>
+                      )}
+                      <Text style={styles.meta}>Customer: {b.customerName}</Text>
+                      <Text style={styles.meta}>From: {b.pickupAddress}</Text>
+                      {b.dropAddress && <Text style={styles.meta}>To: {b.dropAddress}</Text>}
+                      {canOpen && (
+                        <Text style={[styles.amberText, { marginTop: 4 }]}>
+                          Tap to open / manage job →
+                        </Text>
+                      )}
+                    </TouchableOpacity>
+                  );
+                })
               )}
             </View>
 
