@@ -452,12 +452,12 @@ export default function App() {
     else if (catRes.categories.length > 0) setSelectedCat(catRes.categories[0]);
 
     setHistory(histRes.bookings);
-    // Auto-restore active/ongoing ride if customer restarts the app mid-booking
-    const ongoing = (histRes.bookings || []).find((b: any) =>
-      ['SEARCHING', 'SCHEDULED', 'DRIVER_ASSIGNED', 'DRIVER_ARRIVED', 'IN_PROGRESS', 'PAUSED'].includes(
-        b.status
-      )
-    );
+    // Auto-restore only active instant/in-progress rides (never let a future SCHEDULED pre-booking block booking today)
+    const ongoing = (histRes.bookings || []).find((b: any) => {
+      if (['DRIVER_ARRIVED', 'IN_PROGRESS', 'PAUSED'].includes(b.status)) return true;
+      if (!b.isScheduled && ['SEARCHING', 'DRIVER_ASSIGNED'].includes(b.status)) return true;
+      return false;
+    });
     if (ongoing) {
       setActiveBooking(ongoing);
       socketRef.current?.emit('booking:join', ongoing.id);
@@ -1108,9 +1108,23 @@ export default function App() {
             {['SEARCHING', 'SCHEDULED', 'DRIVER_ASSIGNED', 'DRIVER_ARRIVED'].includes(
               activeBooking.status
             ) && (
-              <TouchableOpacity style={styles.dangerBtn} onPress={cancelBooking}>
-                <Text style={styles.dangerBtnText}>Cancel Booking</Text>
-              </TouchableOpacity>
+              <View style={{ gap: 8 }}>
+                {activeBooking.isScheduled &&
+                  ['SCHEDULED', 'DRIVER_ASSIGNED'].includes(activeBooking.status) && (
+                    <TouchableOpacity
+                      style={styles.secondaryBtn}
+                      onPress={() => {
+                        setActiveBooking(null);
+                        setDriverLiveLoc(null);
+                      }}
+                    >
+                      <Text style={styles.secondaryBtnText}>Book Another Ride Now</Text>
+                    </TouchableOpacity>
+                  )}
+                <TouchableOpacity style={styles.dangerBtn} onPress={cancelBooking}>
+                  <Text style={styles.dangerBtnText}>Cancel Booking</Text>
+                </TouchableOpacity>
+              </View>
             )}
 
             {['EXPIRED', 'CANCELLED_BY_CUSTOMER', 'CANCELLED_BY_DRIVER'].includes(

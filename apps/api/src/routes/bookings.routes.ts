@@ -286,6 +286,7 @@ router.get('/open/available', authenticate, requireRole('DRIVER'), async (req, r
          AND b.category_id IN (
            SELECT category_id FROM vehicles WHERE driver_id = $1 AND is_active = TRUE AND is_verified = TRUE
          )
+         AND NOT ($1 = ANY(b.declined_driver_ids))
          AND (
            dp_me.current_location IS NULL
            OR ST_DWithin(b.pickup_location, dp_me.current_location, vc.search_radius_km * 1000)
@@ -310,6 +311,7 @@ router.get('/scheduled/open', authenticate, requireRole('DRIVER'), async (req, r
          AND b.is_scheduled = TRUE
          AND b.scheduled_at <= NOW() + INTERVAL '5 hours'
          AND b.scheduled_at >= NOW() - INTERVAL '30 minutes'
+         AND NOT ($1 = ANY(b.declined_driver_ids))
          AND b.category_id IN (
            SELECT category_id FROM vehicles WHERE driver_id = $1 AND is_active = TRUE AND is_verified = TRUE
          )
@@ -363,9 +365,10 @@ router.post('/:id/accept', authenticate, requireRole('DRIVER'), async (req, res,
     const driverId = req.user!.userId;
 
     await withTransaction(async (client) => {
+      // FOR UPDATE serializes concurrent accepts for the same driver so they can never double-book
       const profileRes = await client.query(
         `SELECT kyc_status, billing_model, commission_due::float, credit_limit::float, subscription_expires_at
-         FROM driver_profiles WHERE user_id = $1`,
+         FROM driver_profiles WHERE user_id = $1 FOR UPDATE`,
         [driverId]
       );
       const prof = profileRes.rows[0];
@@ -525,6 +528,7 @@ router.post('/:id/start', authenticate, requireRole('DRIVER'), async (req, res, 
     const bookingId = paramStr(req.params.id);
     const driverId = req.user!.userId;
 
+    let otpMismatch = false;
     await withTransaction(async (client) => {
       const lockRes = await client.query(
         `SELECT id, driver_id, status, booking_mode, start_otp, otp_attempts FROM bookings WHERE id = $1 FOR UPDATE`,
@@ -549,12 +553,8 @@ router.post('/:id/start', authenticate, requireRole('DRIVER'), async (req, res, 
         throw err;
       }
       if (b.start_otp !== otp) {
-        await client.query(`UPDATE bookings SET otp_attempts = otp_attempts + 1 WHERE id = $1`, [
-          bookingId,
-        ]);
-        const err = new Error('Invalid 4-digit Start OTP') as Error & { status?: number };
-        err.status = 400;
-        throw err;
+        otpMismatch = true;
+        return;
       }
 
       await client.query(
@@ -569,6 +569,16 @@ router.post('/:id/start', authenticate, requireRole('DRIVER'), async (req, res, 
         );
       }
     });
+
+    if (otpMismatch) {
+      // Persist failed OTP attempt OUTSIDE the transaction so it is never rolled back
+      await pool.query(
+        `UPDATE bookings SET otp_attempts = otp_attempts + 1, updated_at = NOW() WHERE id = $1`,
+        [bookingId]
+      );
+      res.status(400).json({ error: 'Invalid 4-digit Start OTP' });
+      return;
+    }
 
     const updated = await getBookingById(bookingId);
     const io = getIO();
@@ -813,6 +823,8 @@ router.post('/:id/cancel', authenticate, async (req, res, next) => {
          SET status = CASE WHEN is_scheduled = TRUE THEN 'SCHEDULED' ELSE 'SEARCHING' END,
              driver_id = NULL,
              vehicle_id = NULL,
+             reminder_sent_at = NULL,
+             declined_driver_ids = array_append(declined_driver_ids, $3::uuid),
              cancel_reason = $2,
              updated_at = NOW()
          WHERE id = $1

@@ -399,8 +399,18 @@ export default function App() {
     setHistory(hist.bookings || []);
     setScheduledOpen(sched.bookings || []);
 
-    // Auto-restore active job if driver re-opens app mid-trip
-    const ongoing = (hist.bookings || []).find((b: any) => ACTIVE_STATUSES.includes(b.status));
+    // Auto-restore active job if driver re-opens app mid-trip.
+    // Future assigned pre-bookings (>45 min away) stay in Pre-Book/History so they don't block today's instant rides.
+    const nowMs = Date.now();
+    const ongoing = (hist.bookings || []).find((b: any) => {
+      if (!ACTIVE_STATUSES.includes(b.status)) return false;
+      if (['DRIVER_ARRIVED', 'IN_PROGRESS', 'PAUSED', 'COMPLETED'].includes(b.status)) return true;
+      if (!b.isScheduled) return true;
+      if (b.scheduledAt) {
+        return new Date(b.scheduledAt).getTime() <= nowMs + 45 * 60 * 1000;
+      }
+      return false;
+    });
     if (ongoing) {
       setActiveBooking(ongoing);
     } else if (open.bookings.length > 0) {

@@ -126,6 +126,7 @@ CREATE TABLE IF NOT EXISTS bookings (
   payment_method VARCHAR(20) NOT NULL DEFAULT 'CASH' CHECK (payment_method IN ('CASH', 'UPI', 'ONLINE')),
   payment_status VARCHAR(20) NOT NULL DEFAULT 'PENDING' CHECK (payment_status IN ('PENDING', 'PAID')),
   cancel_reason TEXT,
+  declined_driver_ids UUID[] NOT NULL DEFAULT '{}',
   started_at TIMESTAMPTZ,
   completed_at TIMESTAMPTZ,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -187,3 +188,4 @@ ALTER TABLE driver_profiles ADD COLUMN IF NOT EXISTS selfie_url TEXT;
 ALTER TABLE driver_profiles ADD COLUMN IF NOT EXISTS is_acting_driver BOOLEAN NOT NULL DEFAULT FALSE;
 ALTER TABLE driver_profiles ADD COLUMN IF NOT EXISTS transmission_skills VARCHAR(40);
 ALTER TABLE bookings ADD COLUMN IF NOT EXISTS fare_multiplier NUMERIC(4, 2) NOT NULL DEFAULT 1.00;
+ALTER TABLE bookings ADD COLUMN IF NOT EXISTS declined_driver_ids UUID[] NOT NULL DEFAULT '{}';

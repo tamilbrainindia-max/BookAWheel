@@ -848,4 +848,155 @@ describe('10. Security Hardening: IDOR, Vehicle Takeover, OTP & Cab Tier Pricing
     });
     assert.equal(traversalUrl.status, 400, 'Path traversal in S3 key must be rejected with 400');
   });
+
+  it('enforces Start-Ride OTP lockout after 5 wrong attempts (429) and excludes cancelling driver from re-dispatch', async () => {
+    const cust = await jsonReq<{ token: string }>(`${API_URL}/api/v1/auth/login`, {
+      method: 'POST',
+      body: JSON.stringify({ phone: '9000000001', pin: DEMO_PIN }),
+    });
+    const drv = await jsonReq<{ token: string }>(`${API_URL}/api/v1/auth/login`, {
+      method: 'POST',
+      body: JSON.stringify({ phone: '9000000002', pin: DEMO_PIN }),
+    });
+    const cats = await jsonReq<{ categories: Array<{ id: string; slug: string }> }>(
+      `${API_URL}/api/v1/categories`
+    );
+    const autoCat = cats.body.categories.find((c) => c.slug === 'auto')!;
+
+    const created = await jsonReq<{ booking: { id: string; startOtp: string } }>(
+      `${API_URL}/api/v1/bookings`,
+      {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${cust.body.token}` },
+        body: JSON.stringify({
+          categoryId: autoCat.id,
+          pickupLat: 8.4426,
+          pickupLng: 77.5677,
+          pickupAddress: 'Eruvadi (OTP Lockout Test)',
+          dropLat: 8.3869,
+          dropLng: 77.6147,
+          dropAddress: 'Vallioor Bus Stand',
+        }),
+      }
+    );
+    assert.equal(created.status, 201);
+    const bId = created.body.booking.id;
+    const wrongOtp = created.body.booking.startOtp === '0000' ? '1111' : '0000';
+
+    const acc = await jsonReq(`${API_URL}/api/v1/bookings/${bId}/accept`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${drv.body.token}` },
+    });
+    assert.equal(acc.status, 200);
+
+    // 5 wrong OTP attempts must return 400 and persist the counter
+    for (let i = 0; i < 5; i++) {
+      const attempt = await jsonReq(`${API_URL}/api/v1/bookings/${bId}/start`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${drv.body.token}` },
+        body: JSON.stringify({ otp: wrongOtp }),
+      });
+      assert.equal(attempt.status, 400, `Attempt ${i + 1} should return 400`);
+    }
+
+    // 6th attempt MUST be locked out with 429 Too Many Requests
+    const locked = await jsonReq(`${API_URL}/api/v1/bookings/${bId}/start`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${drv.body.token}` },
+      body: JSON.stringify({ otp: created.body.booking.startOtp }),
+    });
+    assert.equal(locked.status, 429, '6th OTP attempt must return 429 lockout');
+
+    // Driver cancels -> booking returns to SEARCHING, but this driver must NOT see it again in open/available
+    const drvCancel = await jsonReq<{ booking: { status: string } }>(
+      `${API_URL}/api/v1/bookings/${bId}/cancel`,
+      {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${drv.body.token}` },
+        body: JSON.stringify({ reason: 'OTP test driver cancel' }),
+      }
+    );
+    assert.equal(drvCancel.status, 200);
+    assert.equal(drvCancel.body.booking.status, 'SEARCHING');
+
+    const openList = await jsonReq<{ bookings: Array<{ id: string }> }>(
+      `${API_URL}/api/v1/bookings/open/available`,
+      { headers: { Authorization: `Bearer ${drv.body.token}` } }
+    );
+    assert.equal(
+      openList.body.bookings.some((b) => b.id === bId),
+      false,
+      'Cancelling driver must not be offered the same booking again'
+    );
+
+    // Cleanup by customer
+    await jsonReq(`${API_URL}/api/v1/bookings/${bId}/cancel`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${cust.body.token}` },
+      body: JSON.stringify({ reason: 'OTP test cleanup' }),
+    });
+  });
+
+  it('prevents concurrent double-accept race condition for the same driver (FOR UPDATE)', async () => {
+    const cust = await jsonReq<{ token: string }>(`${API_URL}/api/v1/auth/login`, {
+      method: 'POST',
+      body: JSON.stringify({ phone: '9000000001', pin: DEMO_PIN }),
+    });
+    const drv = await jsonReq<{ token: string }>(`${API_URL}/api/v1/auth/login`, {
+      method: 'POST',
+      body: JSON.stringify({ phone: '9000000002', pin: DEMO_PIN }),
+    });
+    const cats = await jsonReq<{ categories: Array<{ id: string; slug: string }> }>(
+      `${API_URL}/api/v1/categories`
+    );
+    const autoCat = cats.body.categories.find((c) => c.slug === 'auto')!;
+
+    const makeBooking = () =>
+      jsonReq<{ booking: { id: string } }>(`${API_URL}/api/v1/bookings`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${cust.body.token}` },
+        body: JSON.stringify({
+          categoryId: autoCat.id,
+          pickupLat: 8.4426,
+          pickupLng: 77.5677,
+          pickupAddress: 'Eruvadi (Concurrency Test)',
+          dropLat: 8.3869,
+          dropLng: 77.6147,
+          dropAddress: 'Vallioor Bus Stand',
+        }),
+      });
+
+    const [b1, b2] = await Promise.all([makeBooking(), makeBooking()]);
+    assert.equal(b1.status, 201);
+    assert.equal(b2.status, 201);
+
+    // Fire two simultaneous accepts from the same driver
+    const [a1, a2] = await Promise.all([
+      jsonReq(`${API_URL}/api/v1/bookings/${b1.body.booking.id}/accept`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${drv.body.token}` },
+      }),
+      jsonReq(`${API_URL}/api/v1/bookings/${b2.body.booking.id}/accept`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${drv.body.token}` },
+      }),
+    ]);
+
+    const statuses = [a1.status, a2.status].sort((x, y) => x - y);
+    assert.deepEqual(statuses, [200, 409], `Expected [200, 409] on concurrent accept, got ${JSON.stringify(statuses)}`);
+
+    // Clean up both bookings
+    await Promise.all([
+      jsonReq(`${API_URL}/api/v1/bookings/${b1.body.booking.id}/cancel`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${cust.body.token}` },
+        body: JSON.stringify({ reason: 'Concurrency test cleanup' }),
+      }),
+      jsonReq(`${API_URL}/api/v1/bookings/${b2.body.booking.id}/cancel`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${cust.body.token}` },
+        body: JSON.stringify({ reason: 'Concurrency test cleanup' }),
+      }),
+    ]);
+  });
 });
