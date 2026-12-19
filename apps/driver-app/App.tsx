@@ -116,6 +116,11 @@ export default function App() {
   const [locationDisclosed, setLocationDisclosed] = useState(false);
 
   const socketRef = useRef<Socket | null>(null);
+  const activeBookingIdRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    activeBookingIdRef.current = activeBooking?.id ?? null;
+  }, [activeBooking?.id]);
 
   // Auto-check for newer Driver APK release + restore encrypted session with Fingerprint / Phone Lock
   useEffect(() => {
@@ -423,6 +428,13 @@ export default function App() {
     const socket = io(API_BASE, { auth: { token } });
     socketRef.current = socket;
 
+    // Rejoin active booking room automatically after any mobile signal drop / reconnect
+    socket.on('connect', () => {
+      if (activeBookingIdRef.current) {
+        socket.emit('booking:join', activeBookingIdRef.current);
+      }
+    });
+
     socket.on('booking:new_request', (payload: { booking: any }) => {
       setIncomingRequest(payload.booking);
       setActiveTab('JOBS');
@@ -433,22 +445,70 @@ export default function App() {
       );
     });
 
-    socket.on('booking:reminder', (payload: any) => {
+    const onPrebookingAlert = (payload: any) => {
       void notifyOutsideApp(
-        '⏰ Upcoming Pre-Booking in 30 mins',
-        payload?.message || 'Open BookAWheel Driver to prepare for your scheduled pickup.'
+        payload?.title || '⏰ Pre-Booking Update',
+        payload?.body || 'Open BookAWheel Driver to see your scheduled pickup.'
       );
+      // Refresh only the job list so the booking appears in "My Jobs & History" without disturbing activeBooking
+      apiRequest<{ bookings: any[] }>('/api/v1/bookings', token)
+        .then((res) => setHistory(res.bookings || []))
+        .catch(() => null);
+    };
+    socket.on('booking:prebooking_assigned', onPrebookingAlert);
+    socket.on('booking:prebooking_reminder', onPrebookingAlert);
+
+    socket.on('booking:prebooking_unassigned', (payload: any) => {
+      void notifyOutsideApp(
+        payload?.title || '🔄 Pre-Booking Reassigned',
+        payload?.body || 'A pre-booking was reassigned by BookAWheel Admin.'
+      );
+      if (payload?.bookingId && activeBookingIdRef.current === payload.bookingId) {
+        setTrackingContext({ bookingId: undefined });
+        setActiveBooking(null);
+      }
+      apiRequest<{ bookings: any[] }>('/api/v1/bookings', token)
+        .then((res) => setHistory(res.bookings || []))
+        .catch(() => null);
     });
 
     socket.on('booking:updated', (updated: any) => {
-      if (
+      if (!updated?.id) return;
+      const isCurrentActive = Boolean(
+        activeBookingIdRef.current && updated.id === activeBookingIdRef.current
+      );
+      const isTerminal =
         updated?.status &&
         ['CANCELLED_BY_CUSTOMER', 'CANCELLED_BY_DRIVER', 'EXPIRED', 'COMPLETED', 'PAID'].includes(
           updated.status
-        )
-      ) {
+        );
+
+      // Only clear live GPS booking link if THIS exact active booking ended — never disrupt another active ride
+      if (isCurrentActive && isTerminal) {
         setTrackingContext({ bookingId: undefined });
       }
+
+      if (updated?.status === 'CANCELLED_BY_CUSTOMER') {
+        if (isCurrentActive) {
+          void notifyOutsideApp(
+            '❌ Booking Cancelled by Customer',
+            `Pickup at ${updated.pickupAddress || 'customer location'} was cancelled.`
+          );
+          Alert.alert(
+            'Booking Cancelled',
+            'The customer cancelled this booking. You are free for new requests.'
+          );
+        } else {
+          void notifyOutsideApp(
+            '❌ Pre-Booking Cancelled by Customer',
+            `Scheduled pickup at ${updated.pickupAddress || 'customer location'} was cancelled.`
+          );
+          apiRequest<{ bookings: any[] }>('/api/v1/bookings', token)
+            .then((res) => setHistory(res.bookings || []))
+            .catch(() => null);
+        }
+      }
+
       setActiveBooking((prev: any) => {
         if (!prev || prev.id !== updated.id) return prev;
         if (['CANCELLED_BY_CUSTOMER', 'CANCELLED_BY_DRIVER', 'EXPIRED'].includes(updated.status)) {
@@ -822,6 +882,32 @@ export default function App() {
                 {authMode === 'login' ? 'New Driver? Register Here' : 'Already Registered? Sign In'}
               </Text>
             </TouchableOpacity>
+
+            {authMode === 'login' && (
+              <TouchableOpacity
+                style={styles.ghostBtn}
+                onPress={() =>
+                  Alert.alert(
+                    'Forgot Your Driver PIN?',
+                    'Contact BookAWheel Admin Support to reset your Driver PIN immediately.',
+                    [
+                      {
+                        text: 'Email Support',
+                        onPress: () =>
+                          void Linking.openURL(
+                            `mailto:support@bookawheel.com?subject=Driver%20PIN%20Reset&body=Please%20reset%20my%20BookAWheel%20Driver%20PIN%20for%20mobile%20${encodeURIComponent(phone.trim() || 'my number')}`
+                          ),
+                      },
+                      { text: 'Close', style: 'cancel' },
+                    ]
+                  )
+                }
+              >
+                <Text style={[styles.mutedText, { textDecorationLine: 'underline' }]}>
+                  Forgot PIN? Contact Admin Support
+                </Text>
+              </TouchableOpacity>
+            )}
           </View>
         </View>
       </SafeAreaView>

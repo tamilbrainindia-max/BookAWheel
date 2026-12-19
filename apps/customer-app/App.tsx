@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
+  Linking,
   Modal,
   Platform,
   SafeAreaView,
@@ -609,8 +610,15 @@ export default function App() {
     });
 
     socket.on('booking:updated', (updated: any) => {
+      if (!updated?.id) return;
+      // Keep history fresh for any booking update (including background pre-bookings)
+      setHistory((prev) =>
+        prev.map((b) => (b.id === updated.id ? { ...b, ...updated } : b))
+      );
       setActiveBooking((prev: any) => {
-        const merged = prev && prev.id === updated.id ? { ...prev, ...updated } : updated;
+        // Ignore updates for a DIFFERENT booking while another booking is open on screen
+        if (!prev || prev.id !== updated.id) return prev;
+        const merged = { ...prev, ...updated };
         notifyBookingStatusChange(merged);
         return merged;
       });
@@ -960,6 +968,32 @@ export default function App() {
                   : 'Already have an account? Sign In'}
               </Text>
             </TouchableOpacity>
+
+            {authMode === 'login' && (
+              <TouchableOpacity
+                style={styles.ghostBtn}
+                onPress={() =>
+                  Alert.alert(
+                    'Forgot Your PIN?',
+                    'Contact BookAWheel 24/7 Support to reset your PIN immediately.',
+                    [
+                      {
+                        text: 'Email Support',
+                        onPress: () =>
+                          void Linking.openURL(
+                            `mailto:support@bookawheel.com?subject=PIN%20Reset%20Request&body=Please%20reset%20my%20BookAWheel%20Customer%20PIN%20for%20mobile%20${encodeURIComponent(phone.trim() || 'my number')}`
+                          ),
+                      },
+                      { text: 'Close', style: 'cancel' },
+                    ]
+                  )
+                }
+              >
+                <Text style={[styles.mutedText, { textDecorationLine: 'underline' }]}>
+                  Forgot PIN? Get instant help
+                </Text>
+              </TouchableOpacity>
+            )}
           </View>
         </View>
       </SafeAreaView>

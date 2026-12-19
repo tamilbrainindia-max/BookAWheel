@@ -16,7 +16,7 @@ import { getIO } from '../sockets';
 
 const router = Router();
 
-function formatBookingRow(row: Record<string, any>, includeOtp: boolean) {
+export function formatBookingRow(row: Record<string, any>, includeOtp: boolean) {
   return {
     id: row.id,
     customerId: row.customer_id,
@@ -82,7 +82,7 @@ function paramStr(v: string | string[] | undefined): string {
   return Array.isArray(v) ? v[0] : (v ?? '');
 }
 
-async function getBookingById(id: string | string[] | undefined) {
+export async function getBookingById(id: string | string[] | undefined) {
   const res = await pool.query(`${BOOKING_SELECT} WHERE b.id = $1`, [paramStr(id)]);
   return res.rows[0] ?? null;
 }
@@ -593,9 +593,9 @@ router.post('/:id/start', authenticate, requireRole('DRIVER'), async (req, res, 
     if (custTokenRes.rows[0]?.fcm_token) {
       void sendPushNotification({
         fcmToken: custTokenRes.rows[0].fcm_token,
-        title: '📍 Driver Has Arrived!',
-        body: `${updated.driver_name || 'Your driver'} is at pickup. Share OTP ${updated.start_otp || ''} to start.`,
-        data: { bookingId: updated.id, type: 'DRIVER_ARRIVED' },
+        title: '✅ Trip Started!',
+        body: `Your trip with ${updated.driver_name || 'your driver'} is now in progress. Live GPS tracking is active.`,
+        data: { bookingId: updated.id, type: 'TRIP_STARTED' },
       });
     }
 
@@ -842,6 +842,8 @@ router.post('/:id/cancel', authenticate, async (req, res, next) => {
       const row = result.rows[0];
       const updated = await getBookingById(bookingId);
       const io = getIO();
+      // Evict the cancelling driver from the booking room so they stop receiving updates or customer PII
+      io.in(`user:${driverId}`).socketsLeave(`booking:${updated.id}`);
       io.to(`booking:${updated.id}`).emit(SOCKET_EVENTS.BOOKING_UPDATED, formatBookingRow(updated, false));
 
       // Re-dispatch instant booking to other nearby drivers (excluding ALL drivers in declined_driver_ids)
@@ -904,8 +906,28 @@ router.post('/:id/cancel', authenticate, async (req, res, next) => {
     }
 
     const updated = await getBookingById(bookingId);
-    getIO().to(`booking:${updated.id}`).emit(SOCKET_EVENTS.BOOKING_UPDATED, formatBookingRow(updated, false));
-    res.json({ booking: formatBookingRow(updated, false) });
+    const io = getIO();
+    const formatted = formatBookingRow(updated, false);
+    if (updated.driver_id) {
+      // Single chained emit deduplicates sockets subscribed to both rooms so the driver gets the alert once
+      io.to(`booking:${updated.id}`)
+        .to(`user:${updated.driver_id}`)
+        .emit(SOCKET_EVENTS.BOOKING_UPDATED, formatted);
+      const drvTokenRes = await pool.query(`SELECT fcm_token FROM users WHERE id = $1`, [
+        updated.driver_id,
+      ]);
+      if (drvTokenRes.rows[0]?.fcm_token) {
+        void sendPushNotification({
+          fcmToken: drvTokenRes.rows[0].fcm_token,
+          title: '❌ Booking Cancelled by Customer',
+          body: `Pickup at ${updated.pickup_address} was cancelled. You are free for new requests.`,
+          data: { bookingId: updated.id, type: 'BOOKING_CANCELLED' },
+        });
+      }
+    } else {
+      io.to(`booking:${updated.id}`).emit(SOCKET_EVENTS.BOOKING_UPDATED, formatted);
+    }
+    res.json({ booking: formatted });
   } catch (err) {
     next(err);
   }

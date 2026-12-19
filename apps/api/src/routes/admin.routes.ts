@@ -1,8 +1,11 @@
+import crypto from 'crypto';
 import fs from 'fs';
+import bcrypt from 'bcryptjs';
 import { Router } from 'express';
 import { z } from 'zod';
-import { pool } from '../config/db';
-import { authenticate, requireRole } from '../middleware/auth';
+import { pool, withTransaction } from '../config/db';
+import { authenticate, isValidIndianPhone, normalizeIndianPhone, requireRole } from '../middleware/auth';
+import { formatBookingRow, getBookingById } from './bookings.routes';
 import { signKycUrl } from '../services/s3.service';
 import { setDriverOfflineInRedis } from '../services/tracking.service';
 import { processPrebookingReminders } from '../services/reminder.service';
@@ -343,7 +346,9 @@ router.post('/prebookings/:id/assign', async (req, res, next) => {
   try {
     const { driverId } = z.object({ driverId: z.string().uuid() }).parse(req.body);
     const bookingRes = await pool.query(
-      `SELECT id, category_id, status FROM bookings WHERE id = $1 AND is_scheduled = TRUE`,
+      `SELECT id, customer_id, driver_id AS previous_driver_id, category_id, status
+       FROM bookings
+       WHERE id = $1 AND is_scheduled = TRUE`,
       [req.params.id]
     );
     const booking = bookingRes.rows[0];
@@ -351,51 +356,139 @@ router.post('/prebookings/:id/assign', async (req, res, next) => {
       res.status(404).json({ error: 'Pre-booking not found' });
       return;
     }
+    if (!['SCHEDULED', 'SEARCHING', 'DRIVER_ASSIGNED'].includes(booking.status)) {
+      res.status(400).json({
+        error: `Cannot assign driver to a pre-booking in status ${booking.status}`,
+      });
+      return;
+    }
+
+    const drvRes = await pool.query(
+      `SELECT u.is_active, dp.kyc_status
+       FROM users u
+       JOIN driver_profiles dp ON dp.user_id = u.id
+       WHERE u.id = $1 AND u.role = 'DRIVER'`,
+      [driverId]
+    );
+    const drv = drvRes.rows[0];
+    if (!drv || !drv.is_active || drv.kyc_status !== 'APPROVED') {
+      res.status(400).json({ error: 'Selected driver must be active and KYC-approved' });
+      return;
+    }
 
     const vehRes = await pool.query(
-      `SELECT id FROM vehicles WHERE driver_id = $1 AND category_id = $2 AND is_active = TRUE LIMIT 1`,
+      `SELECT id FROM vehicles
+       WHERE driver_id = $1 AND category_id = $2 AND is_active = TRUE AND is_verified = TRUE
+       LIMIT 1`,
       [driverId, booking.category_id]
     );
-    const vehicleId = vehRes.rows[0]?.id ?? null;
+    if (!vehRes.rows[0]) {
+      res.status(400).json({
+        error: 'Selected driver does not have a verified, active vehicle matching this pre-booking category',
+      });
+      return;
+    }
+    const vehicleId = vehRes.rows[0].id;
 
-    await pool.query(
+    const updRes = await pool.query(
       `UPDATE bookings
-       SET driver_id = $1, vehicle_id = COALESCE($2, vehicle_id), status = 'DRIVER_ASSIGNED', updated_at = NOW()
-       WHERE id = $3`,
+       SET driver_id = $1,
+           vehicle_id = $2,
+           status = 'DRIVER_ASSIGNED',
+           reminder_sent_at = NULL,
+           updated_at = NOW()
+       WHERE id = $3 AND status IN ('SCHEDULED', 'SEARCHING', 'DRIVER_ASSIGNED')
+       RETURNING id`,
       [driverId, vehicleId, booking.id]
     );
+    if (updRes.rows.length === 0) {
+      res.status(409).json({
+        error: 'Pre-booking status changed (for example, cancelled by customer) before assignment could complete',
+      });
+      return;
+    }
 
-    // Immediately notify the assigned driver (Socket.IO + free FCM push) even if booked days ahead
+    // Immediately notify BOTH the assigned driver AND the customer (Socket.IO + free FCM push)
     const infoRes = await pool.query(
-      `SELECT b.id, b.scheduled_at, b.pickup_address, vc.name AS category_name,
-              du.fcm_token, cu.name AS customer_name, cu.phone AS customer_phone
+      `SELECT b.id, b.customer_id, b.scheduled_at, b.pickup_address, b.start_otp, vc.name AS category_name,
+              du.name AS driver_name, du.phone AS driver_phone, du.fcm_token AS driver_fcm_token,
+              cu.name AS customer_name, cu.phone AS customer_phone, cu.fcm_token AS customer_fcm_token,
+              v.reg_number AS vehicle_reg_number
        FROM bookings b
        JOIN vehicle_categories vc ON vc.id = b.category_id
        JOIN users du ON du.id = b.driver_id
        JOIN users cu ON cu.id = b.customer_id
+       LEFT JOIN vehicles v ON v.id = b.vehicle_id
        WHERE b.id = $1`,
       [booking.id]
     );
     const info = infoRes.rows[0];
     if (info) {
-      const when = info.scheduled_at ? new Date(info.scheduled_at).toLocaleString() : 'Scheduled';
+      const when = info.scheduled_at
+        ? new Date(info.scheduled_at).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })
+        : 'Scheduled';
       const title = `New Pre-Booking Assigned (${info.category_name})`;
       const body = `Scheduled for ${when} at ${info.pickup_address} (${info.customer_name})`;
 
-      void sendPushNotification({
-        fcmToken: info.fcm_token,
-        title,
-        body,
-        data: { type: 'PREBOOKING_ASSIGNED', bookingId: info.id },
-      });
+      if (info.driver_fcm_token) {
+        void sendPushNotification({
+          fcmToken: info.driver_fcm_token,
+          title,
+          body,
+          data: { type: 'PREBOOKING_ASSIGNED', bookingId: info.id },
+        });
+      }
+
+      if (info.customer_fcm_token) {
+        void sendPushNotification({
+          fcmToken: info.customer_fcm_token,
+          title: `🚗 Driver Assigned for Your ${info.category_name} Pre-Booking`,
+          body: `${info.driver_name} (${info.vehicle_reg_number || info.category_name}) is assigned for ${when}.`,
+          data: { type: 'DRIVER_ASSIGNED', bookingId: info.id },
+        });
+      }
+
+      // Notify previous driver if Admin reassigned this pre-booking away from them
+      if (booking.previous_driver_id && booking.previous_driver_id !== driverId) {
+        const prevDrvRes = await pool.query(`SELECT fcm_token FROM users WHERE id = $1`, [
+          booking.previous_driver_id,
+        ]);
+        const reassignTitle = `🔄 Pre-Booking Reassigned (${info.category_name})`;
+        const reassignBody = `Your scheduled pickup at ${info.pickup_address} (${when}) has been reassigned by BookAWheel Admin.`;
+        if (prevDrvRes.rows[0]?.fcm_token) {
+          void sendPushNotification({
+            fcmToken: prevDrvRes.rows[0].fcm_token,
+            title: reassignTitle,
+            body: reassignBody,
+            data: { type: 'PREBOOKING_UNASSIGNED', bookingId: info.id },
+          });
+        }
+        try {
+          getIO().to(`user:${booking.previous_driver_id}`).emit('booking:prebooking_unassigned', {
+            bookingId: info.id,
+            title: reassignTitle,
+            body: reassignBody,
+          });
+          // Evict reassigned driver from the booking's live room so they no longer receive updates or customer PII
+          getIO().in(`user:${booking.previous_driver_id}`).socketsLeave(`booking:${info.id}`);
+        } catch {
+          // Ignore if Socket.IO not initialized
+        }
+      }
 
       try {
-        getIO().to(`user:${driverId}`).emit('booking:prebooking_assigned', {
+        const io = getIO();
+        const fullBooking = await getBookingById(info.id);
+        io.to(`user:${driverId}`).emit('booking:prebooking_assigned', {
           bookingId: info.id,
           title,
           body,
           scheduledAt: info.scheduled_at,
         });
+        if (fullBooking) {
+          io.to(`booking:${info.id}`).emit('booking:updated', formatBookingRow(fullBooking, false));
+          io.to(`user:${info.customer_id}`).emit('booking:updated', formatBookingRow(fullBooking, true));
+        }
       } catch {
         // Ignore if Socket.IO not initialized
       }
@@ -706,6 +799,286 @@ router.patch('/drivers/:id', async (req, res, next) => {
     }
 
     res.json({ ok: true, message: 'Driver details updated successfully' });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Admin Rescue: Reset a locked/failed Start-Ride OTP (generates fresh 4-digit OTP & resets otp_attempts = 0)
+router.post('/bookings/:id/reset-otp', async (req, res, next) => {
+  try {
+    const newOtp = String(crypto.randomInt(1000, 9999));
+    const upd = await pool.query(
+      `UPDATE bookings
+       SET start_otp = $2, otp_attempts = 0, updated_at = NOW()
+       WHERE id = $1
+         AND status IN ('SCHEDULED', 'SEARCHING', 'DRIVER_ASSIGNED', 'DRIVER_ARRIVED')
+       RETURNING id, customer_id, driver_id`,
+      [req.params.id, newOtp]
+    );
+    if (!upd.rows[0]) {
+      res.status(400).json({ error: 'Booking not found or already started/closed' });
+      return;
+    }
+    const row = upd.rows[0];
+    try {
+      const fullBooking = await getBookingById(row.id);
+      if (fullBooking) {
+        getIO().to(`user:${row.customer_id}`).emit('booking:updated', formatBookingRow(fullBooking, true));
+      }
+    } catch {
+      // Non-blocking
+    }
+    res.json({ ok: true, bookingId: row.id, startOtp: newOtp });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Admin Rescue: Force-cancel any stuck non-final booking & notify both customer and driver
+router.post('/bookings/:id/force-cancel', async (req, res, next) => {
+  try {
+    const reason = (req.body?.reason as string | undefined) || 'Cancelled by BookAWheel Admin';
+    const upd = await pool.query(
+      `UPDATE bookings
+       SET status = 'CANCELLED_BY_CUSTOMER',
+           cancel_reason = $2,
+           updated_at = NOW()
+       WHERE id = $1
+         AND status IN ('SCHEDULED', 'SEARCHING', 'DRIVER_ASSIGNED', 'DRIVER_ARRIVED', 'IN_PROGRESS', 'PAUSED')
+       RETURNING id, customer_id, driver_id, pickup_address`,
+      [req.params.id, reason]
+    );
+    if (!upd.rows[0]) {
+      res.status(400).json({ error: 'Booking not found or already completed/cancelled' });
+      return;
+    }
+    const row = upd.rows[0];
+    try {
+      const io = getIO();
+      const fullBooking = await getBookingById(row.id);
+      if (fullBooking) {
+        io.to(`user:${row.customer_id}`).emit('booking:updated', formatBookingRow(fullBooking, true));
+        if (row.driver_id) {
+          io.to(`booking:${row.id}`)
+            .to(`user:${row.driver_id}`)
+            .emit('booking:updated', formatBookingRow(fullBooking, false));
+        } else {
+          io.to(`booking:${row.id}`).emit('booking:updated', formatBookingRow(fullBooking, false));
+        }
+      }
+    } catch {
+      // Non-blocking
+    }
+    const ids = [row.customer_id, ...(row.driver_id ? [row.driver_id] : [])];
+    const tokens = await pool.query(
+      `SELECT fcm_token FROM users WHERE id = ANY($1::uuid[]) AND fcm_token IS NOT NULL`,
+      [ids]
+    );
+    for (const t of tokens.rows) {
+      void sendPushNotification({
+        fcmToken: t.fcm_token,
+        title: '❌ Booking Cancelled by Support',
+        body: `Booking for ${row.pickup_address} was closed by BookAWheel Admin (${reason}).`,
+        data: { bookingId: row.id, type: 'BOOKING_CANCELLED' },
+      });
+    }
+    res.json({ ok: true, bookingId: row.id, status: 'CANCELLED_BY_CUSTOMER' });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Admin Rescue: Force-close a stuck IN_PROGRESS / PAUSED / COMPLETED ride to PAID (with full commission & ledger settlement)
+router.post('/bookings/:id/force-complete', async (req, res, next) => {
+  try {
+    const body = z
+      .object({
+        finalFare: z.number().min(0).max(500000).optional(),
+      })
+      .parse(req.body || {});
+
+    const settled = await withTransaction(async (client) => {
+      const lockRes = await client.query(
+        `SELECT b.*, vc.commission_pct
+         FROM bookings b
+         JOIN vehicle_categories vc ON vc.id = b.category_id
+         WHERE b.id = $1
+         FOR UPDATE OF b`,
+        [req.params.id]
+      );
+      const b = lockRes.rows[0];
+      if (!b || !['IN_PROGRESS', 'PAUSED', 'COMPLETED'].includes(b.status)) {
+        const err = new Error(
+          'Only IN_PROGRESS, PAUSED, or COMPLETED bookings can be force-closed'
+        ) as Error & { status?: number };
+        err.status = 400;
+        throw err;
+      }
+
+      const finalFare = Math.round(Number(body.finalFare ?? b.final_fare ?? b.estimated_fare ?? 0));
+      let isSubscription = false;
+      if (b.driver_id) {
+        const profRes = await client.query(
+          `SELECT billing_model FROM driver_profiles WHERE user_id = $1 FOR UPDATE`,
+          [b.driver_id]
+        );
+        isSubscription = profRes.rows[0]?.billing_model === 'SUBSCRIPTION';
+      }
+
+      const finalCommission = isSubscription
+        ? 0
+        : Math.round((finalFare * Number(b.commission_pct ?? 0)) / 100);
+      const finalDriverEarning = finalFare - finalCommission;
+
+      await client.query(
+        `UPDATE bookings
+         SET status = 'PAID',
+             payment_status = 'PAID',
+             final_fare = $2,
+             commission_amount = $3,
+             driver_earning = $4,
+             completed_at = COALESCE(completed_at, NOW()),
+             updated_at = NOW()
+         WHERE id = $1`,
+        [b.id, finalFare, finalCommission, finalDriverEarning]
+      );
+
+      if (b.driver_id) {
+        if (b.status !== 'COMPLETED') {
+          // First-time settlement (was IN_PROGRESS or PAUSED): record trip + earning + commission due
+          await client.query(
+            `UPDATE driver_profiles
+             SET total_trips = total_trips + 1,
+                 wallet_balance = wallet_balance + $2,
+                 commission_due = commission_due + $3,
+                 updated_at = NOW()
+             WHERE user_id = $1`,
+            [b.driver_id, finalDriverEarning, finalCommission]
+          );
+          await client.query(
+            `INSERT INTO transactions (booking_id, user_id, type, amount, note)
+             VALUES ($1, $2, 'TRIP_EARNING', $3, 'Admin force-closed booking earning')`,
+            [b.id, b.driver_id, finalDriverEarning]
+          );
+          if (finalCommission > 0) {
+            await client.query(
+              `INSERT INTO transactions (booking_id, user_id, type, amount, note)
+               VALUES ($1, $2, 'COMMISSION_DEBIT', $3, 'Platform commission due (admin force-close)')`,
+              [b.id, b.driver_id, -finalCommission]
+            );
+          }
+        } else {
+          // Already COMPLETED: only apply delta if Admin adjusted finalFare (never double-charge!)
+          const oldCommission = Number(b.commission_amount ?? 0);
+          const oldEarning = Number(b.driver_earning ?? 0);
+          const deltaCommission = finalCommission - oldCommission;
+          const deltaEarning = finalDriverEarning - oldEarning;
+
+          if (deltaCommission !== 0 || deltaEarning !== 0) {
+            await client.query(
+              `UPDATE driver_profiles
+               SET wallet_balance = wallet_balance + $2,
+                   commission_due = commission_due + $3,
+                   updated_at = NOW()
+               WHERE user_id = $1`,
+              [b.driver_id, deltaEarning, deltaCommission]
+            );
+            if (deltaEarning !== 0) {
+              await client.query(
+                `INSERT INTO transactions (booking_id, user_id, type, amount, note)
+                 VALUES ($1, $2, 'TRIP_EARNING', $3, 'Admin fare adjustment on completed booking')`,
+                [b.id, b.driver_id, deltaEarning]
+              );
+            }
+            if (deltaCommission !== 0) {
+              await client.query(
+                `INSERT INTO transactions (booking_id, user_id, type, amount, note)
+                 VALUES ($1, $2, 'COMMISSION_DEBIT', $3, 'Platform commission adjustment (admin force-close)')`,
+                [b.id, b.driver_id, -deltaCommission]
+              );
+            }
+          }
+        }
+      }
+
+      return {
+        id: b.id,
+        customerId: b.customer_id,
+        driverId: b.driver_id,
+        finalFare,
+        commissionAmount: finalCommission,
+        driverEarning: finalDriverEarning,
+      };
+    });
+
+    try {
+      const io = getIO();
+      const fullBooking = await getBookingById(settled.id);
+      if (fullBooking) {
+        io.to(`user:${settled.customerId}`).emit('booking:updated', formatBookingRow(fullBooking, true));
+        if (settled.driverId) {
+          io.to(`booking:${settled.id}`)
+            .to(`user:${settled.driverId}`)
+            .emit('booking:updated', formatBookingRow(fullBooking, false));
+        } else {
+          io.to(`booking:${settled.id}`).emit('booking:updated', formatBookingRow(fullBooking, false));
+        }
+      }
+    } catch {
+      // Non-blocking
+    }
+
+    res.json({
+      ok: true,
+      bookingId: settled.id,
+      status: 'PAID',
+      finalFare: settled.finalFare,
+      commissionAmount: settled.commissionAmount,
+      driverEarning: settled.driverEarning,
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Admin Support: Reset Forgotten PIN for any Customer or Driver (normalizes +91/0, invalidates old sessions)
+router.post('/users/reset-pin-by-phone', async (req, res, next) => {
+  try {
+    const body = z
+      .object({
+        phone: z.string().min(10).max(20),
+        newPin: z.string().min(4).max(32),
+      })
+      .parse(req.body);
+
+    const normalizedPhone = normalizeIndianPhone(body.phone);
+    if (!isValidIndianPhone(normalizedPhone)) {
+      res.status(400).json({ error: 'Please enter a valid 10-digit mobile number' });
+      return;
+    }
+    const hash = await bcrypt.hash(body.newPin.trim(), 10);
+    const upd = await pool.query(
+      `UPDATE users
+       SET password_hash = $2,
+           token_version = token_version + 1,
+           updated_at = NOW()
+       WHERE (phone = $1 OR regexp_replace(phone, '^(\\+?91|0)', '') = $1)
+         AND role IN ('CUSTOMER', 'DRIVER')
+         AND is_active = TRUE
+       RETURNING id, name, phone, role`,
+      [normalizedPhone, hash]
+    );
+    if (!upd.rows[0]) {
+      res.status(404).json({ error: 'Active Customer or Driver with that phone number not found' });
+      return;
+    }
+    try {
+      getIO().in(`user:${upd.rows[0].id}`).disconnectSockets(true);
+    } catch {
+      // Non-blocking
+    }
+    res.json({ ok: true, user: upd.rows[0], message: 'PIN reset successfully and old sessions logged out' });
   } catch (err) {
     next(err);
   }

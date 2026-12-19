@@ -189,3 +189,13 @@ ALTER TABLE driver_profiles ADD COLUMN IF NOT EXISTS is_acting_driver BOOLEAN NO
 ALTER TABLE driver_profiles ADD COLUMN IF NOT EXISTS transmission_skills VARCHAR(40);
 ALTER TABLE bookings ADD COLUMN IF NOT EXISTS fare_multiplier NUMERIC(4, 2) NOT NULL DEFAULT 1.00;
 ALTER TABLE bookings ADD COLUMN IF NOT EXISTS declined_driver_ids UUID[] NOT NULL DEFAULT '{}';
+ALTER TABLE users ADD COLUMN IF NOT EXISTS token_version INT NOT NULL DEFAULT 1;
+CREATE TABLE IF NOT EXISTS pending_s3_deletions (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id UUID REFERENCES users(id) ON DELETE SET NULL,
+  s3_url TEXT NOT NULL,
+  attempts INT NOT NULL DEFAULT 1,
+  last_error TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);

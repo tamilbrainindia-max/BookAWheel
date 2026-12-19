@@ -1,6 +1,7 @@
 import { pool } from '../config/db';
 import { getIO } from '../sockets';
 import { sendPushNotification } from './push.service';
+import { deleteKycObjectFromS3 } from './s3.service';
 
 export interface ReminderResult {
   processed: number;
@@ -41,9 +42,10 @@ export async function processPrebookingReminders(): Promise<ReminderResult> {
   const bookingIds: string[] = [];
   for (const row of res.rows) {
     bookingIds.push(row.id);
-    const timeStr = new Date(row.scheduled_at).toLocaleTimeString([], {
+    const timeStr = new Date(row.scheduled_at).toLocaleTimeString('en-IN', {
       hour: '2-digit',
       minute: '2-digit',
+      timeZone: 'Asia/Kolkata',
     });
     const title = `Upcoming ${row.category_name} Pre-Booking (${timeStr})`;
     const body = `Pickup at ${row.pickup_address} for ${row.customer_name} (${row.customer_phone})`;
@@ -126,8 +128,34 @@ export async function expireStaleSearchingBookings(): Promise<number> {
   return res.rows.length;
 }
 
+export async function processPendingS3Deletions(): Promise<number> {
+  const res = await pool.query(
+    `SELECT id, s3_url
+     FROM pending_s3_deletions
+     WHERE attempts < 20
+     ORDER BY created_at ASC
+     LIMIT 20`
+  );
+  let deleted = 0;
+  for (const row of res.rows) {
+    const ok = await deleteKycObjectFromS3(row.s3_url);
+    if (ok) {
+      await pool.query(`DELETE FROM pending_s3_deletions WHERE id = $1`, [row.id]);
+      deleted += 1;
+    } else {
+      await pool.query(
+        `UPDATE pending_s3_deletions
+         SET attempts = attempts + 1, updated_at = NOW()
+         WHERE id = $1`,
+        [row.id]
+      );
+    }
+  }
+  return deleted;
+}
+
 export function startPrebookingReminderScheduler() {
-  // Check every 60 seconds for pre-bookings starting within 30 minutes & stale SEARCHING bookings
+  // Check every 60 seconds for pre-bookings starting within 30 minutes, stale bookings & pending S3 deletions
   setInterval(() => {
     void processPrebookingReminders().catch((err) => {
       console.error('[PreBooking Reminder] Job error:', err);
@@ -135,6 +163,9 @@ export function startPrebookingReminderScheduler() {
     void expireStaleSearchingBookings().catch((err) => {
       console.error('[Booking Expiry] Job error:', err);
     });
+    void processPendingS3Deletions().catch((err) => {
+      console.error('[S3 Retry Delete] Job error:', err);
+    });
   }, 60_000);
-  console.log('[PreBooking Reminder] Scheduler started (60s interval, 30m lead time + 15m expiry)');
+  console.log('[PreBooking Reminder] Scheduler started (60s interval, 30m lead time + 15m expiry + S3 retry)');
 }

@@ -1,4 +1,9 @@
-import { S3Client, PutObjectCommand, GetObjectCommand } from '@aws-sdk/client-s3';
+import {
+  S3Client,
+  PutObjectCommand,
+  GetObjectCommand,
+  DeleteObjectCommand,
+} from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 
 const AWS_REGION = process.env.AWS_REGION || 'ap-southeast-2';
@@ -46,5 +51,23 @@ export async function signKycUrl(storedUrl: string | null | undefined): Promise<
     });
   } catch {
     return null;
+  }
+}
+
+export async function deleteKycObjectFromS3(storedUrl: string | null | undefined): Promise<boolean> {
+  if (!storedUrl || !storedUrl.startsWith('s3://')) return false;
+  const withoutScheme = storedUrl.slice(5);
+  const slashIdx = withoutScheme.indexOf('/');
+  if (slashIdx <= 0) return false;
+  const bucket = withoutScheme.slice(0, slashIdx);
+  if (bucket !== S3_KYC_BUCKET) return false;
+  const key = withoutScheme.slice(slashIdx + 1);
+  if (!key || key.includes('..')) return false;
+  try {
+    await s3.send(new DeleteObjectCommand({ Bucket: bucket, Key: key }));
+    return true;
+  } catch (err) {
+    console.error('[S3] Failed to delete KYC object:', key, err);
+    return false;
   }
 }

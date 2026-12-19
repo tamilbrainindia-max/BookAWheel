@@ -42,14 +42,17 @@ export function initSockets(httpServer: HttpServer): Server {
     }
     try {
       const payload = verifyToken(token);
-      const userRes = await pool.query(`SELECT is_active, role FROM users WHERE id = $1`, [
+      const userRes = await pool.query(`SELECT is_active, role, token_version FROM users WHERE id = $1`, [
         payload.userId,
       ]);
       const row = userRes.rows[0];
       if (!row || !row.is_active) {
         return next(new Error('Unauthorized: account suspended or deleted'));
       }
-      socket.user = { ...payload, role: row.role };
+      if (Number(row.token_version ?? 1) !== Number(payload.tokenVersion ?? 1)) {
+        return next(new Error('Unauthorized: session invalidated'));
+      }
+      socket.user = { ...payload, role: row.role, tokenVersion: Number(row.token_version ?? 1) };
       next();
     } catch {
       next(new Error('Unauthorized: invalid token'));

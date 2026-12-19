@@ -1004,4 +1004,451 @@ describe('10. Security Hardening: IDOR, Vehicle Takeover, OTP & Cab Tier Pricing
       }),
     ]);
   });
+
+  it('enforces Admin pre-booking assign safety checks (blocks wrong vehicle category & cancelled pre-bookings)', async () => {
+    const adminPin = process.env.TEST_ADMIN_PIN;
+    if (!adminPin || !DEMO_PIN) return;
+
+    const [adm, cust, autoDrv] = await Promise.all([
+      jsonReq<{ token: string }>(`${API_URL}/api/v1/auth/login`, {
+        method: 'POST',
+        body: JSON.stringify({ phone: '9999999999', pin: adminPin }),
+      }),
+      jsonReq<{ token: string }>(`${API_URL}/api/v1/auth/login`, {
+        method: 'POST',
+        body: JSON.stringify({ phone: '9000000001', pin: DEMO_PIN }),
+      }),
+      jsonReq<{ user: { id: string } }>(`${API_URL}/api/v1/auth/login`, {
+        method: 'POST',
+        body: JSON.stringify({ phone: '9000000002', pin: DEMO_PIN }),
+      }),
+    ]);
+
+    const cats = await jsonReq<{ categories: Array<{ id: string; slug: string }> }>(
+      `${API_URL}/api/v1/categories`
+    );
+    const jcbCat = cats.body.categories.find((c) => c.slug === 'jcb')!;
+    const tomorrow = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+
+    const pb = await jsonReq<{ booking: { id: string } }>(`${API_URL}/api/v1/bookings`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${cust.body.token}` },
+      body: JSON.stringify({
+        categoryId: jcbCat.id,
+        pickupLat: 8.4426,
+        pickupLng: 77.5677,
+        pickupAddress: 'Eruvadi (Admin Assign Safety Test)',
+        estimatedHours: 2,
+        isScheduled: true,
+        scheduledAt: tomorrow,
+      }),
+    });
+    assert.equal(pb.status, 201);
+    const pbId = pb.body.booking.id;
+
+    // 1. Assigning an Auto driver (9000000002) to a JCB pre-booking MUST fail (400)
+    const wrongVeh = await jsonReq(`${API_URL}/api/v1/admin/prebookings/${pbId}/assign`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${adm.body.token}` },
+      body: JSON.stringify({ driverId: autoDrv.body.user.id }),
+    });
+    assert.equal(wrongVeh.status, 400, 'Admin must not assign driver without matching verified vehicle');
+
+    // 2. Cancel the pre-booking, then assigning any driver MUST fail (400)
+    await jsonReq(`${API_URL}/api/v1/bookings/${pbId}/cancel`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${cust.body.token}` },
+      body: JSON.stringify({ reason: 'Admin assign safety test cleanup' }),
+    });
+
+    const assignCancelled = await jsonReq(`${API_URL}/api/v1/admin/prebookings/${pbId}/assign`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${adm.body.token}` },
+      body: JSON.stringify({ driverId: autoDrv.body.user.id }),
+    });
+    assert.equal(assignCancelled.status, 400, 'Admin must not assign driver to a cancelled pre-booking');
+  });
+
+  it('supports Admin booking rescue (reset-otp, force-cancel) and blocks Admin self-PIN reset via support endpoint', async () => {
+    const adminPin = process.env.TEST_ADMIN_PIN;
+    if (!adminPin || !DEMO_PIN) return;
+
+    const [adm, cust] = await Promise.all([
+      jsonReq<{ token: string }>(`${API_URL}/api/v1/auth/login`, {
+        method: 'POST',
+        body: JSON.stringify({ phone: '9999999999', pin: adminPin }),
+      }),
+      jsonReq<{ token: string }>(`${API_URL}/api/v1/auth/login`, {
+        method: 'POST',
+        body: JSON.stringify({ phone: '9000000001', pin: DEMO_PIN }),
+      }),
+    ]);
+
+    const cats = await jsonReq<{ categories: Array<{ id: string; slug: string }> }>(
+      `${API_URL}/api/v1/categories`
+    );
+    const autoCat = cats.body.categories.find((c) => c.slug === 'auto')!;
+    const created = await jsonReq<{ booking: { id: string } }>(`${API_URL}/api/v1/bookings`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${cust.body.token}` },
+      body: JSON.stringify({
+        categoryId: autoCat.id,
+        pickupLat: 8.4426,
+        pickupLng: 77.5677,
+        pickupAddress: 'Eruvadi (Admin Rescue Test)',
+        dropLat: 8.3869,
+        dropLng: 77.6147,
+        dropAddress: 'Vallioor Bus Stand',
+      }),
+    });
+    assert.equal(created.status, 201);
+    const bId = created.body.booking.id;
+
+    // 1. Admin resets Start OTP cleanly
+    const resetOtp = await jsonReq<{ ok: boolean; startOtp: string }>(
+      `${API_URL}/api/v1/admin/bookings/${bId}/reset-otp`,
+      { method: 'POST', headers: { Authorization: `Bearer ${adm.body.token}` } }
+    );
+    assert.equal(resetOtp.status, 200);
+    assert.match(resetOtp.body.startOtp, /^\d{4}$/);
+
+    // 2. Admin force-cancels the stuck booking
+    const forceCancel = await jsonReq<{ ok: boolean; status: string }>(
+      `${API_URL}/api/v1/admin/bookings/${bId}/force-cancel`,
+      {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${adm.body.token}` },
+        body: JSON.stringify({ reason: 'Automated rescue test' }),
+      }
+    );
+    assert.equal(forceCancel.status, 200);
+    assert.equal(forceCancel.body.status, 'CANCELLED_BY_CUSTOMER');
+
+    // 3. Support PIN reset endpoint must NEVER allow resetting an ADMIN account (404)
+    const adminResetAttempt = await jsonReq(`${API_URL}/api/v1/admin/users/reset-pin-by-phone`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${adm.body.token}` },
+      body: JSON.stringify({ phone: '9999999999', newPin: '0000' }),
+    });
+    assert.equal(adminResetAttempt.status, 404, 'Support PIN reset must never target ADMIN accounts');
+  });
+
+  it('permanently deletes Driver account, wipes DB docs, and deletes S3 KYC files on DELETE /api/v1/auth/me', async () => {
+    const tempPhone = `799${Math.floor(1000000 + Math.random() * 8999999)}`;
+    const reg = await jsonReq<{ token: string; user: { id: string } }>(`${API_URL}/api/v1/auth/register`, {
+      method: 'POST',
+      body: JSON.stringify({
+        name: 'Temp Delete Driver',
+        phone: tempPhone,
+        pin: '4321',
+        role: 'DRIVER',
+      }),
+    });
+    assert.equal(reg.status, 201);
+    const tok = reg.body.token;
+
+    // Upload a real 1x1 PNG selfie to private S3
+    const pngBytes = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aRX0AAAAASUVORK5CYII=',
+      'base64'
+    );
+    const form = new FormData();
+    form.append('file', new Blob([pngBytes], { type: 'image/png' }), 'selfie.png');
+    const up = await fetch(`${API_URL}/api/v1/drivers/upload-doc?docType=selfie`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${tok}` },
+      body: form,
+    });
+    assert.equal(up.status, 200);
+    const upJson = (await up.json()) as { url: string };
+
+    // Submit Acting Driver KYC with that S3 selfie
+    const kyc = await jsonReq(`${API_URL}/api/v1/drivers/kyc`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${tok}` },
+      body: JSON.stringify({
+        isActingDriver: true,
+        licenseNo: 'TN72-DEL-TEST',
+        selfieUrl: upJson.url,
+        licenseDocUrl: upJson.url,
+      }),
+    });
+    assert.equal(kyc.status, 201);
+
+    // Permanently delete account -> must delete S3 objects & immediately revoke token (401)
+    const del = await jsonReq<{ ok: boolean; deletedDocuments: number }>(`${API_URL}/api/v1/auth/me`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${tok}` },
+    });
+    assert.equal(del.status, 200);
+    assert.ok(del.body.deletedDocuments >= 1, 'Expected uploaded S3 KYC documents to be deleted');
+
+    const afterDel = await jsonReq(`${API_URL}/api/v1/auth/me`, {
+      headers: { Authorization: `Bearer ${tok}` },
+    });
+    assert.equal(afterDel.status, 401, 'Deleted account token must be revoked immediately');
+  });
+
+  it('aligns driver pre-booking socket listeners and formats pre-booking timestamps in IST (Asia/Kolkata)', () => {
+    const repoRoot = path.resolve(__dirname, '..', '..', '..');
+    const driverAppSrc = fs.readFileSync(path.join(repoRoot, 'apps', 'driver-app', 'App.tsx'), 'utf8');
+    const reminderSrc = fs.readFileSync(
+      path.join(repoRoot, 'apps', 'api', 'src', 'services', 'reminder.service.ts'),
+      'utf8'
+    );
+    const adminRoutesSrc = fs.readFileSync(
+      path.join(repoRoot, 'apps', 'api', 'src', 'routes', 'admin.routes.ts'),
+      'utf8'
+    );
+
+    assert.ok(
+      driverAppSrc.includes("socket.on('booking:prebooking_assigned'"),
+      'Driver app must listen for booking:prebooking_assigned'
+    );
+    assert.ok(
+      driverAppSrc.includes("socket.on('booking:prebooking_reminder'"),
+      'Driver app must listen for booking:prebooking_reminder'
+    );
+    assert.ok(
+      !driverAppSrc.includes("socket.on('booking:reminder'"),
+      'Driver app must not listen for stale booking:reminder event'
+    );
+    assert.ok(
+      reminderSrc.includes("timeZone: 'Asia/Kolkata'"),
+      'reminder.service.ts must format reminder times in IST (Asia/Kolkata)'
+    );
+    assert.ok(
+      adminRoutesSrc.includes("timeZone: 'Asia/Kolkata'"),
+      'admin.routes.ts must format pre-booking assignment timestamps in IST (Asia/Kolkata)'
+    );
+  });
+
+  it('normalizes +91 phone on Admin PIN reset, invalidates old sessions, and cancels open pre-bookings on account deletion', async () => {
+    const adminPin = process.env.TEST_ADMIN_PIN;
+    if (!adminPin) return;
+
+    const adm = await jsonReq<{ token: string }>(`${API_URL}/api/v1/auth/login`, {
+      method: 'POST',
+      body: JSON.stringify({ phone: '9999999999', pin: adminPin }),
+    });
+    assert.equal(adm.status, 200);
+
+    const tempPhone = `788${Math.floor(1000000 + Math.random() * 8999999)}`;
+    const reg = await jsonReq<{ token: string }>(`${API_URL}/api/v1/auth/register`, {
+      method: 'POST',
+      body: JSON.stringify({ name: 'Session & Delete Test', phone: tempPhone, pin: '1122', role: 'CUSTOMER' }),
+    });
+    assert.equal(reg.status, 201);
+    const oldToken = reg.body.token;
+
+    // 1. Old token works before PIN reset
+    const meBefore = await jsonReq(`${API_URL}/api/v1/auth/me`, {
+      headers: { Authorization: `Bearer ${oldToken}` },
+    });
+    assert.equal(meBefore.status, 200);
+
+    // 2. Admin resets PIN using "+91 " format -> must succeed (200) and immediately revoke oldToken (401)
+    const resetRes = await jsonReq<{ ok: boolean }>(`${API_URL}/api/v1/admin/users/reset-pin-by-phone`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${adm.body.token}` },
+      body: JSON.stringify({ phone: `+91 ${tempPhone}`, newPin: '5678' }),
+    });
+    assert.equal(resetRes.status, 200, 'PIN reset must normalize +91 phone numbers');
+
+    const meAfterReset = await jsonReq(`${API_URL}/api/v1/auth/me`, {
+      headers: { Authorization: `Bearer ${oldToken}` },
+    });
+    assert.equal(meAfterReset.status, 401, 'Old session token must be invalidated immediately on PIN reset');
+
+    // 3. Sign in with new PIN, create an open SCHEDULED pre-booking, then delete account
+    const relogin = await jsonReq<{ token: string }>(`${API_URL}/api/v1/auth/login`, {
+      method: 'POST',
+      body: JSON.stringify({ phone: tempPhone, pin: '5678' }),
+    });
+    assert.equal(relogin.status, 200);
+    const newToken = relogin.body.token;
+
+    const cats = await jsonReq<{ categories: Array<{ id: string; slug: string }> }>(`${API_URL}/api/v1/categories`);
+    const autoCat = cats.body.categories.find((c) => c.slug === 'auto')!;
+    const futureIso = new Date(Date.now() + 6 * 3600 * 1000).toISOString();
+    const pb = await jsonReq<{ booking: { id: string } }>(`${API_URL}/api/v1/bookings`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${newToken}` },
+      body: JSON.stringify({
+        categoryId: autoCat.id,
+        pickupLat: 8.4426,
+        pickupLng: 77.5677,
+        pickupAddress: 'Eruvadi (Delete Pre-Booking Test)',
+        dropLat: 8.3869,
+        dropLng: 77.6147,
+        dropAddress: 'Vallioor Bus Stand',
+        isScheduled: true,
+        scheduledAt: futureIso,
+      }),
+    });
+    assert.equal(pb.status, 201);
+
+    const delRes = await jsonReq<{ ok: boolean; cancelledOpenBookings: number }>(`${API_URL}/api/v1/auth/me`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${newToken}` },
+    });
+    assert.equal(delRes.status, 200);
+    assert.ok(
+      delRes.body.cancelledOpenBookings >= 1,
+      'Deleting a customer account must cancel their open SCHEDULED/SEARCHING bookings'
+    );
+  });
+
+  it('settles commission and driver earning cleanly on Admin Force Close', async () => {
+    const adminPin = process.env.TEST_ADMIN_PIN;
+    if (!adminPin || !DEMO_PIN) return;
+
+    const [adm, cust, drv] = await Promise.all([
+      jsonReq<{ token: string }>(`${API_URL}/api/v1/auth/login`, {
+        method: 'POST',
+        body: JSON.stringify({ phone: '9999999999', pin: adminPin }),
+      }),
+      jsonReq<{ token: string }>(`${API_URL}/api/v1/auth/login`, {
+        method: 'POST',
+        body: JSON.stringify({ phone: '9000000001', pin: DEMO_PIN }),
+      }),
+      jsonReq<{ token: string; user: { id: string } }>(`${API_URL}/api/v1/auth/login`, {
+        method: 'POST',
+        body: JSON.stringify({ phone: '9000000002', pin: DEMO_PIN }),
+      }),
+    ]);
+
+    const cats = await jsonReq<{ categories: Array<{ id: string; slug: string }> }>(`${API_URL}/api/v1/categories`);
+    const autoCat = cats.body.categories.find((c) => c.slug === 'auto')!;
+    const created = await jsonReq<{ booking: { id: string; startOtp: string } }>(`${API_URL}/api/v1/bookings`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${cust.body.token}` },
+      body: JSON.stringify({
+        categoryId: autoCat.id,
+        pickupLat: 8.4426,
+        pickupLng: 77.5677,
+        pickupAddress: 'Eruvadi (Force Close Commission Test)',
+        dropLat: 8.3869,
+        dropLng: 77.6147,
+        dropAddress: 'Vallioor Bus Stand',
+      }),
+    });
+    assert.equal(created.status, 201);
+    const bId = created.body.booking.id;
+
+    const accepted = await jsonReq(`${API_URL}/api/v1/bookings/${bId}/accept`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${drv.body.token}` },
+    });
+    assert.equal(accepted.status, 200);
+
+    const started = await jsonReq(`${API_URL}/api/v1/bookings/${bId}/start`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${drv.body.token}` },
+      body: JSON.stringify({ otp: created.body.booking.startOtp }),
+    });
+    assert.equal(started.status, 200);
+
+    const fc = await jsonReq<{
+      ok: boolean;
+      status: string;
+      finalFare: number;
+      commissionAmount: number;
+      driverEarning: number;
+    }>(`${API_URL}/api/v1/admin/bookings/${bId}/force-complete`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${adm.body.token}` },
+      body: JSON.stringify({ finalFare: 200 }),
+    });
+    assert.equal(fc.status, 200);
+    assert.equal(fc.body.status, 'PAID');
+    assert.equal(fc.body.finalFare, 200);
+    assert.equal(
+      fc.body.commissionAmount + fc.body.driverEarning,
+      200,
+      'Force Close must split finalFare into commissionAmount + driverEarning'
+    );
+  });
+
+  it('guards /arrive notification, deduplicated cancel socket emits, reassignment notice, and mobile active-booking isolation', () => {
+    const repoRoot = path.resolve(__dirname, '..', '..', '..');
+    const bookingsSrc = fs.readFileSync(path.join(repoRoot, 'apps', 'api', 'src', 'routes', 'bookings.routes.ts'), 'utf8');
+    const adminSrc = fs.readFileSync(path.join(repoRoot, 'apps', 'api', 'src', 'routes', 'admin.routes.ts'), 'utf8');
+    const custAppSrc = fs.readFileSync(path.join(repoRoot, 'apps', 'customer-app', 'App.tsx'), 'utf8');
+    const drvAppSrc = fs.readFileSync(path.join(repoRoot, 'apps', 'driver-app', 'App.tsx'), 'utf8');
+
+    assert.ok(bookingsSrc.includes("type: 'DRIVER_ARRIVED'"), '/arrive must send DRIVER_ARRIVED push');
+    assert.ok(bookingsSrc.includes("title: '📍 Driver Has Arrived!'"), '/arrive must show Driver Has Arrived title');
+    assert.ok(bookingsSrc.includes("type: 'TRIP_STARTED'"), '/start must send TRIP_STARTED push');
+    assert.ok(
+      bookingsSrc.includes('.to(`user:${updated.driver_id}`)\n        .emit(SOCKET_EVENTS.BOOKING_UPDATED'),
+      'Customer cancel must use chained .to() so driver does not get duplicate alerts'
+    );
+    assert.ok(adminSrc.includes("emit('booking:prebooking_unassigned'"), 'Admin reassignment must notify previous driver');
+    assert.ok(adminSrc.includes('formatBookingRow(fullBooking, true)'), 'Admin tools must emit full formatted bookings');
+    assert.ok(
+      custAppSrc.includes('if (!prev || prev.id !== updated.id) return prev;'),
+      'Customer app must ignore updates for a different booking while one is open'
+    );
+    assert.ok(
+      drvAppSrc.includes('if (isCurrentActive && isTerminal)'),
+      'Driver app must only clear GPS tracking when the currently active booking ends'
+    );
+    assert.ok(
+      drvAppSrc.includes("socket.on('booking:prebooking_unassigned'"),
+      'Driver app must listen for booking:prebooking_unassigned'
+    );
+  });
+
+  it('rejects short/padded phone numbers (not 10 digits) and enforces room eviction, assign 409 guard, Force Close validation, and S3 retry job', async () => {
+    const adminPin = process.env.TEST_ADMIN_PIN;
+
+    // 1. Short number padded with spaces ("91 123456  " = 8 digits) must be rejected with 400 on login & register
+    const shortLogin = await jsonReq(`${API_URL}/api/v1/auth/login`, {
+      method: 'POST',
+      body: JSON.stringify({ phone: '91 123456  ', pin: '1234' }),
+    });
+    assert.equal(shortLogin.status, 400, 'Login must reject numbers with fewer than 10 digits after normalization');
+
+    if (adminPin) {
+      const adm = await jsonReq<{ token: string }>(`${API_URL}/api/v1/auth/login`, {
+        method: 'POST',
+        body: JSON.stringify({ phone: '9999999999', pin: adminPin }),
+      });
+      const shortReset = await jsonReq(`${API_URL}/api/v1/admin/users/reset-pin-by-phone`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${adm.body.token}` },
+        body: JSON.stringify({ phone: '91 123456  ', newPin: '5678' }),
+      });
+      assert.equal(shortReset.status, 400, 'Admin PIN reset must reject numbers with fewer than 10 digits');
+    }
+
+    // 2. Source regression checks for socket room eviction, assign 409 guard, Force Close fare validation, and S3 retry job
+    const repoRoot = path.resolve(__dirname, '..', '..', '..');
+    const adminSrc = fs.readFileSync(path.join(repoRoot, 'apps', 'api', 'src', 'routes', 'admin.routes.ts'), 'utf8');
+    const bookingsSrc = fs.readFileSync(path.join(repoRoot, 'apps', 'api', 'src', 'routes', 'bookings.routes.ts'), 'utf8');
+    const reminderSrc = fs.readFileSync(path.join(repoRoot, 'apps', 'api', 'src', 'services', 'reminder.service.ts'), 'utf8');
+    const adminWebSrc = fs.readFileSync(path.join(repoRoot, 'apps', 'admin-web', 'src', 'App.tsx'), 'utf8');
+
+    assert.ok(
+      adminSrc.includes('socketsLeave(`booking:${info.id}`)'),
+      'Admin reassignment must evict previous driver from booking socket room'
+    );
+    assert.ok(
+      adminSrc.includes("WHERE id = $3 AND status IN ('SCHEDULED', 'SEARCHING', 'DRIVER_ASSIGNED')"),
+      'Admin assign UPDATE must guard status in WHERE clause to prevent race resurrection'
+    );
+    assert.ok(
+      bookingsSrc.includes('socketsLeave(`booking:${updated.id}`)'),
+      'Driver cancel must evict cancelling driver from booking socket room'
+    );
+    assert.ok(
+      reminderSrc.includes('processPendingS3Deletions'),
+      '60s background scheduler must retry pending_s3_deletions'
+    );
+    assert.ok(
+      adminWebSrc.includes('/^\\d+(\\.\\d{1,2})?$/') && !adminWebSrc.includes('finalFare: Number(fareStr) || 0'),
+      'Admin Force Close must reject invalid fare strings instead of coercing typos to 0'
+    );
+  });
 });

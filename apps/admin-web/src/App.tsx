@@ -345,6 +345,59 @@ export function App() {
     void loadAll();
   }
 
+  async function adminResetOtp(bookingId: string) {
+    const res = await apiFetch<{ startOtp: string }>(`/api/v1/admin/bookings/${bookingId}/reset-otp`, {
+      method: 'POST',
+    });
+    setStatusMsg(`OTP reset cleanly — New Start OTP: ${res.startOtp}`);
+    void loadAll();
+  }
+
+  async function adminForceCancel(bookingId: string) {
+    const reason = window.prompt('Enter reason for Admin force-cancel:', 'Admin support rescue');
+    if (reason === null) return;
+    await apiFetch(`/api/v1/admin/bookings/${bookingId}/force-cancel`, {
+      method: 'POST',
+      body: JSON.stringify({ reason: reason.trim() || 'Admin support rescue' }),
+    });
+    setStatusMsg('Booking force-cancelled & customer/driver notified.');
+    void loadAll();
+  }
+
+  async function adminForceComplete(b: any) {
+    const fareStr = window.prompt(
+      `Force-close booking to PAID. Confirm final fare (₹, digits only):`,
+      String(b.finalFare ?? b.estimatedFare ?? 0)
+    );
+    if (fareStr === null) return;
+    const trimmed = fareStr.trim();
+    if (!/^\d+(\.\d{1,2})?$/.test(trimmed)) {
+      window.alert('Invalid fare amount. Enter a valid number (e.g. 200 or 1200) without commas or ₹ symbols.');
+      return;
+    }
+    await apiFetch(`/api/v1/admin/bookings/${b.id}/force-complete`, {
+      method: 'POST',
+      body: JSON.stringify({ finalFare: Number(trimmed) }),
+    });
+    setStatusMsg('Booking force-closed to PAID.');
+    void loadAll();
+  }
+
+  async function adminResetUserPin(defaultPhone = '') {
+    const phoneInput = window.prompt('Enter Customer or Driver 10-digit mobile number:', defaultPhone);
+    if (!phoneInput || phoneInput.trim().length < 10) return;
+    const newPin = window.prompt(`Enter new 4-digit PIN for ${phoneInput.trim()}:`);
+    if (!newPin || newPin.trim().length < 4) return;
+    const res = await apiFetch<{ user: { name: string; role: string } }>(
+      '/api/v1/admin/users/reset-pin-by-phone',
+      {
+        method: 'POST',
+        body: JSON.stringify({ phone: phoneInput.trim(), newPin: newPin.trim() }),
+      }
+    );
+    setStatusMsg(`Reset PIN for ${res.user.name} (${res.user.role}) successfully!`);
+  }
+
   async function renewSubscription(driver: any, days: number, defaultFee: number) {
     const feeStr = window.prompt(
       `Activate ${days}-day Zero-Commission Pass for ${driver.name}. Amount collected (₹):`,
@@ -682,6 +735,12 @@ export function App() {
                 {statusMsg}
               </span>
             )}
+            <button
+              onClick={() => void adminResetUserPin()}
+              className="rounded-lg border border-amber-500/50 bg-amber-500/10 px-3 py-1.5 text-xs font-semibold text-amber-300 hover:bg-amber-500/20"
+            >
+              Reset User PIN
+            </button>
             <button
               onClick={() => void loadAll()}
               className="rounded-lg border border-slate-700 px-3 py-1.5 text-xs text-slate-300 hover:bg-slate-800"
@@ -1102,6 +1161,7 @@ export function App() {
                   <th className="p-3">Start OTP</th>
                   <th className="p-3">Fare</th>
                   <th className="p-3">Status</th>
+                  <th className="p-3">Admin Rescue</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800">
@@ -1128,11 +1188,48 @@ export function App() {
                     <td className="p-3">
                       <span className="rounded bg-slate-800 px-2 py-1 text-xs">{b.status}</span>
                     </td>
+                    <td className="p-3">
+                      <div className="flex flex-wrap gap-1.5">
+                        {['SCHEDULED', 'SEARCHING', 'DRIVER_ASSIGNED', 'DRIVER_ARRIVED'].includes(
+                          b.status
+                        ) && (
+                          <button
+                            onClick={() => void adminResetOtp(b.id)}
+                            className="rounded bg-amber-600/80 px-2 py-1 text-[11px] font-semibold text-white hover:bg-amber-500"
+                          >
+                            Reset OTP
+                          </button>
+                        )}
+                        {['IN_PROGRESS', 'PAUSED', 'COMPLETED'].includes(b.status) && (
+                          <button
+                            onClick={() => void adminForceComplete(b)}
+                            className="rounded bg-emerald-600/80 px-2 py-1 text-[11px] font-semibold text-white hover:bg-emerald-500"
+                          >
+                            Force Close
+                          </button>
+                        )}
+                        {[
+                          'SCHEDULED',
+                          'SEARCHING',
+                          'DRIVER_ASSIGNED',
+                          'DRIVER_ARRIVED',
+                          'IN_PROGRESS',
+                          'PAUSED',
+                        ].includes(b.status) && (
+                          <button
+                            onClick={() => void adminForceCancel(b.id)}
+                            className="rounded bg-rose-600/80 px-2 py-1 text-[11px] font-semibold text-white hover:bg-rose-500"
+                          >
+                            Force Cancel
+                          </button>
+                        )}
+                      </div>
+                    </td>
                   </tr>
                 ))}
                 {bookings.length === 0 && (
                   <tr>
-                    <td colSpan={6} className="p-8 text-center text-sm text-slate-500">
+                    <td colSpan={7} className="p-8 text-center text-sm text-slate-500">
                       No bookings yet. Create one from the Customer App!
                     </td>
                   </tr>
